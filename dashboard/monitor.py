@@ -171,6 +171,9 @@ CONFIG = {
         "NOTIFY_CONFIG_PATH", "/opt/pihole-monitor/notify_settings.json"
     ),
     "api_key": os.getenv("API_KEY"),
+    # DHCP handling: "auto" (default) detects DHCP usage from the Pi-hole API;
+    # "disabled" runs in DNS-only mode (no DHCP queries, warnings or failover).
+    "dhcp_mode": os.getenv("DHCP_MODE", "auto").strip().lower(),
     "ssh": {
         "key_path": os.getenv(
             "SSH_KEY_PATH", "/opt/pihole-monitor/.ssh/id_pihole_sentinel"
@@ -1726,8 +1729,12 @@ async def daily_cleanup_loop():
             await asyncio.sleep(60 * 60)
 
 
-async def check_pihole_simple(ip: str, password: str) -> Dict:
-    """Simple Pi-hole check - uses global session pool for better performance."""
+async def check_pihole_simple(ip: str, password: str, check_dhcp: bool = True) -> Dict:
+    """Simple Pi-hole check - uses global session pool for better performance.
+
+    When *check_dhcp* is False (DNS-only mode) the DHCP config and lease
+    endpoints are not queried and ``dhcp_enabled`` stays None.
+    """
     result = {
         "online": False,
         "pihole": False,
@@ -1792,7 +1799,7 @@ async def check_pihole_simple(ip: str, password: str) -> Dict:
         except Exception:
             result["pihole"] = False
 
-        if result["pihole"]:
+        if result["pihole"] and check_dhcp:
             # Check DHCP configuration via config API
             try:
                 async with session.get(
@@ -1817,32 +1824,35 @@ async def check_pihole_simple(ip: str, password: str) -> Dict:
                 logger.debug(f"DHCP config check exception for {ip}: {e}")
                 result["dhcp_enabled"] = None
 
-            # Check DHCP leases count
+            # Check DHCP leases count — only when DHCP is actually active on this
+            # node. Pi-hole v6 keeps serving the stale dhcp.leases file through
+            # /api/dhcp/leases after DHCP has been disabled or moved elsewhere.
             # Pi-hole v6 API - use content_type=None to accept any content-type header
-            try:
-                async with session.get(
-                    f"http://{ip}/api/dhcp/leases",
-                    headers=headers,
-                    timeout=aiohttp.ClientTimeout(total=5),
-                ) as leases_resp:
-                    if leases_resp.status == 200:
-                        leases_data = await leases_resp.json(content_type=None)
-                        # Get leases list, default to empty list if None or missing
-                        all_leases = leases_data.get("leases", [])
-                        if all_leases is None:
-                            all_leases = []
-                        result["dhcp_leases"] = len(all_leases)
-                        logger.debug(
-                            f"DHCP leases count for {ip}: {result['dhcp_leases']}"
-                        )
-                    else:
-                        logger.warning(
-                            f"DHCP leases API returned status {leases_resp.status} for {ip}"
-                        )
-                        result["dhcp_leases"] = 0
-            except Exception as e:
-                logger.debug(f"DHCP leases check exception for {ip}: {e}")
-                result["dhcp_leases"] = 0
+            if result["dhcp_enabled"] is True:
+                try:
+                    async with session.get(
+                        f"http://{ip}/api/dhcp/leases",
+                        headers=headers,
+                        timeout=aiohttp.ClientTimeout(total=5),
+                    ) as leases_resp:
+                        if leases_resp.status == 200:
+                            leases_data = await leases_resp.json(content_type=None)
+                            # Get leases list, default to empty list if None or missing
+                            all_leases = leases_data.get("leases", [])
+                            if all_leases is None:
+                                all_leases = []
+                            result["dhcp_leases"] = len(all_leases)
+                            logger.debug(
+                                f"DHCP leases count for {ip}: {result['dhcp_leases']}"
+                            )
+                        else:
+                            logger.warning(
+                                f"DHCP leases API returned status {leases_resp.status} for {ip}"
+                            )
+                            result["dhcp_leases"] = 0
+                except Exception as e:
+                    logger.debug(f"DHCP leases check exception for {ip}: {e}")
+                    result["dhcp_leases"] = 0
 
         # Logout from Pi-hole API
         try:
@@ -2076,6 +2086,7 @@ _debug_overrides: dict = (
 
 async def monitor_loop():
     nodes = _init_nodes()
+    await _enforce_dns_only_mode()
     previous_states: dict[int, str] = {}
     previous_online: dict[int, bool] = {}
     previous_pihole: dict[int, bool] = {}
@@ -2096,7 +2107,12 @@ async def monitor_loop():
     while True:
         try:
             node_payloads = await asyncio.gather(
-                *[check_pihole_simple(node["ip"], node["password"]) for node in nodes]
+                *[
+                    check_pihole_simple(
+                        node["ip"], node["password"], check_dhcp=not _dns_only_mode()
+                    )
+                    for node in nodes
+                ]
             )
 
             if DEBUG_MODE:
@@ -2678,11 +2694,11 @@ async def monitor_loop():
             if not hasattr(monitor_loop, "_state"):
                 monitor_loop._state = {"last_dhcp_warning": current_time}
 
-            primary_dhcp = node_states[0].get("dhcp") if node_states else None
-            secondary_dhcp = (
-                node_states[1].get("dhcp") if len(node_states) > 1 else None
-            )
-            await _update_dhcp_auto_detection(primary_dhcp, secondary_dhcp)
+            if not _dns_only_mode():
+                await _update_dhcp_auto_detection(
+                    *[node_state.get("dhcp") for node_state in node_states]
+                )
+            await _retry_pending_dhcp_push()
 
             if _dhcp_auto_detected:
                 should_warn = (
@@ -3468,10 +3484,46 @@ _system_settings: dict = _load_system_settings()
 # DHCP Auto-Detection & SSH Push
 # ============================================================================
 
-# Auto-detected DHCP state — derived from Pi-hole API responses
-_dhcp_auto_detected: bool = _system_settings.get("dhcp_failover", False)
+_VALID_DHCP_MODES = ("auto", "disabled")
+
+if CONFIG["dhcp_mode"] not in _VALID_DHCP_MODES:
+    logger.warning(
+        f"Invalid DHCP_MODE={CONFIG['dhcp_mode']!r} — expected one of "
+        f"{', '.join(_VALID_DHCP_MODES)}; falling back to 'auto'"
+    )
+    CONFIG["dhcp_mode"] = "auto"
+
+
+def _dns_only_mode() -> bool:
+    """Return True when DHCP handling is explicitly disabled (DNS-only HA)."""
+    return CONFIG.get("dhcp_mode") == "disabled"
+
+
+# Auto-detected DHCP state — derived from Pi-hole API responses.
+# In DNS-only mode DHCP failover is always off, regardless of stored state.
+_dhcp_auto_detected: bool = (
+    False if _dns_only_mode() else _system_settings.get("dhcp_failover", False)
+)
 _dhcp_detect_counter: int = 0
 _DHCP_DETECT_THRESHOLD: int = 3  # require 3 consecutive identical readings
+
+# Nodes whose last DHCP_ENABLED push failed: ip -> pending value.
+# Retried from the monitor loop every _DHCP_PUSH_RETRY_SECONDS.
+_dhcp_push_pending: dict[str, bool] = {}
+_dhcp_push_last_attempt: float = 0.0
+_DHCP_PUSH_RETRY_SECONDS: int = 300
+
+# Remote command template. Fails (rc 3) instead of creating a new .env when the
+# file is missing, and appends DHCP_ENABLED when the key is absent — a plain
+# ``sed -i`` would silently succeed without changing anything in that case,
+# and keepalived_notify.sh treats a missing DHCP_ENABLED as "true".
+_DHCP_PUSH_COMMAND = (
+    "f=/etc/keepalived/.env; "
+    'test -f "$f" || exit 3; '
+    "if grep -q '^DHCP_ENABLED=' \"$f\"; then "
+    "sed -i 's/^DHCP_ENABLED=.*/DHCP_ENABLED={val}/' \"$f\"; "
+    "else printf '%s\\n' 'DHCP_ENABLED={val}' >> \"$f\"; fi"
+)
 
 
 def _ssh_key_available() -> bool:
@@ -3479,17 +3531,68 @@ def _ssh_key_available() -> bool:
     return os.path.exists(CONFIG["ssh"]["key_path"])
 
 
-async def _push_dhcp_config(enabled: bool) -> bool:
-    """Push DHCP_ENABLED value to keepalived .env on both Pi-holes via SSH.
+def _ssh_targets() -> list[dict]:
+    """Return SSH targets (ip, user, port) for every configured Pi-hole node.
 
-    Returns True if at least one push succeeded.
+    Uses the N-node configuration (PIHOLE_N_SSH_USER/PORT) when available and
+    falls back to the legacy PRIMARY_/SECONDARY_SSH_* settings otherwise.
     """
+    nodes = CONFIG.get("nodes") or []
+    if nodes:
+        return [
+            {
+                "ip": node["ip"],
+                "user": str(node.get("ssh_user", "root")),
+                "port": str(node.get("ssh_port", 22)),
+            }
+            for node in nodes
+        ]
+    return [
+        {
+            "ip": CONFIG["primary"]["ip"],
+            "user": CONFIG["ssh"]["primary_user"],
+            "port": CONFIG["ssh"]["primary_port"],
+        },
+        {
+            "ip": CONFIG["secondary"]["ip"],
+            "user": CONFIG["ssh"]["secondary_user"],
+            "port": CONFIG["ssh"]["secondary_port"],
+        },
+    ]
+
+
+async def _push_dhcp_config(enabled: bool, only_ips: Optional[set] = None) -> bool:
+    """Push DHCP_ENABLED value to keepalived .env on all Pi-hole nodes via SSH.
+
+    Every configured node is targeted (not only primary/secondary), so a
+    third node can never keep a stale DHCP_ENABLED=true and start a rogue
+    DHCP server after a failover. Nodes that fail are queued in
+    ``_dhcp_push_pending`` and retried by ``_retry_pending_dhcp_push``.
+
+    Args:
+        enabled: Value to write as DHCP_ENABLED.
+        only_ips: Restrict the push to these node IPs (used for retries).
+
+    Returns True only if the push succeeded on every targeted node.
+    """
+    global _dhcp_push_last_attempt
+
+    targets = [
+        t
+        for t in _ssh_targets()
+        if t["ip"] and (only_ips is None or t["ip"] in only_ips)
+    ]
+    _dhcp_push_last_attempt = time.time()
+
     if not _ssh_key_available():
         logger.warning("SSH key not available — cannot push DHCP config to Pi-holes")
+        for t in targets:
+            _dhcp_push_pending[t["ip"]] = enabled
         return False
 
     key_path = CONFIG["ssh"]["key_path"]
     dhcp_val = "true" if enabled else "false"
+    remote_cmd = _DHCP_PUSH_COMMAND.format(val=dhcp_val)
 
     async def _push_to_node(ip: str, user: str, port: str) -> bool:
         try:
@@ -3510,7 +3613,7 @@ async def _push_dhcp_config(enabled: bool) -> bool:
                 port,
                 f"{user}@{ip}",
                 "--",
-                f"sed -i 's/^DHCP_ENABLED=.*/DHCP_ENABLED={dhcp_val}/' /etc/keepalived/.env",
+                remote_cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
@@ -3518,11 +3621,15 @@ async def _push_dhcp_config(enabled: bool) -> bool:
             if proc.returncode == 0:
                 logger.info(f"DHCP config pushed to {ip}: DHCP_ENABLED={dhcp_val}")
                 return True
-            else:
+            if proc.returncode == 3:
                 logger.error(
-                    f"SSH push to {ip} failed (rc={proc.returncode}): {stderr.decode().strip()}"
+                    f"SSH push to {ip} failed: /etc/keepalived/.env does not exist"
                 )
                 return False
+            logger.error(
+                f"SSH push to {ip} failed (rc={proc.returncode}): {stderr.decode().strip()}"
+            )
+            return False
         except asyncio.TimeoutError:
             logger.error(f"SSH push to {ip} timed out")
             return False
@@ -3531,47 +3638,93 @@ async def _push_dhcp_config(enabled: bool) -> bool:
             return False
 
     results = await asyncio.gather(
-        _push_to_node(
-            CONFIG["primary"]["ip"],
-            CONFIG["ssh"]["primary_user"],
-            CONFIG["ssh"]["primary_port"],
-        ),
-        _push_to_node(
-            CONFIG["secondary"]["ip"],
-            CONFIG["ssh"]["secondary_user"],
-            CONFIG["ssh"]["secondary_port"],
-        ),
+        *[_push_to_node(t["ip"], t["user"], t["port"]) for t in targets],
         return_exceptions=True,
     )
+
+    for t, result in zip(targets, results):
+        if result is True:
+            _dhcp_push_pending.pop(t["ip"], None)
+        else:
+            _dhcp_push_pending[t["ip"]] = enabled
 
     success_count = sum(1 for r in results if r is True)
     if success_count == 0:
         logger.error("DHCP config push failed for all nodes")
-    return success_count > 0
+    elif success_count < len(targets):
+        logger.warning(
+            f"DHCP config push succeeded on {success_count}/{len(targets)} nodes — "
+            f"will retry {', '.join(sorted(_dhcp_push_pending))}"
+        )
+    return bool(targets) and success_count == len(targets)
 
 
-async def _update_dhcp_auto_detection(primary_dhcp, secondary_dhcp) -> None:
+async def _retry_pending_dhcp_push() -> None:
+    """Retry failed DHCP_ENABLED pushes, at most every _DHCP_PUSH_RETRY_SECONDS."""
+    if not _dhcp_push_pending:
+        return
+    if time.time() - _dhcp_push_last_attempt < _DHCP_PUSH_RETRY_SECONDS:
+        return
+
+    # A newer desired state always wins over an older pending value
+    desired = _dhcp_auto_detected
+    pending_ips = set(_dhcp_push_pending)
+    logger.info(
+        f"Retrying DHCP config push (DHCP_ENABLED={'true' if desired else 'false'}) "
+        f"to {', '.join(sorted(pending_ips))}"
+    )
+    if await _push_dhcp_config(desired, only_ips=pending_ips):
+        await log_event(
+            "info", "DHCP config push retry succeeded on all pending Pi-holes"
+        )
+
+
+async def _enforce_dns_only_mode() -> None:
+    """In DNS-only mode, make sure every node has DHCP_ENABLED=false once at startup.
+
+    The push is idempotent; failures are retried via the pending queue.
+    """
+    if not _dns_only_mode():
+        return
+    global _dhcp_auto_detected
+    _dhcp_auto_detected = False
+    if _system_settings.get("dhcp_failover") is not False:
+        _system_settings["dhcp_failover"] = False
+        _save_system_settings(_system_settings)
+    logger.info("DNS-only mode (DHCP_MODE=disabled): DHCP checks and failover disabled")
+    if not await _push_dhcp_config(False):
+        await log_event(
+            "warning",
+            "DNS-only mode: could not set DHCP_ENABLED=false on all Pi-holes via SSH "
+            "— retrying every 5 minutes",
+        )
+
+
+async def _update_dhcp_auto_detection(*node_dhcp_readings) -> None:
     """Update DHCP auto-detection state based on Pi-hole API responses.
 
-    If either Pi-hole has DHCP active, DHCP failover is considered in use.
+    Accepts one ``dhcp.active`` reading per node (any number of nodes).
+    If any node has DHCP active, DHCP failover is considered in use.
     State changes require _DHCP_DETECT_THRESHOLD consecutive identical readings
     (debounce) to prevent flip-flopping.
 
-    When either reading is None (API unreachable), the poll is skipped entirely.
+    When any reading is None (API unreachable), the poll is skipped entirely.
     This prevents API failures from being misinterpreted as "DHCP not in use"
     and incorrectly disabling keepalived DHCP failover.
     """
     global _dhcp_auto_detected, _dhcp_detect_counter, _system_settings
 
+    if _dns_only_mode():
+        return
+
     # Skip when data is incomplete — "unknown" is not "disabled"
-    if primary_dhcp is None or secondary_dhcp is None:
+    if not node_dhcp_readings or any(r is None for r in node_dhcp_readings):
         logger.debug(
-            f"DHCP detection skipped: incomplete data "
-            f"(primary={primary_dhcp}, secondary={secondary_dhcp})"
+            f"DHCP detection skipped: incomplete data (readings={node_dhcp_readings})"
         )
         return
 
-    dhcp_in_use = primary_dhcp or secondary_dhcp
+    dhcp_in_use = any(node_dhcp_readings)
 
     if dhcp_in_use == _dhcp_auto_detected:
         # State matches — reset debounce counter
@@ -3607,12 +3760,13 @@ async def _update_dhcp_auto_detection(primary_dhcp, secondary_dhcp) -> None:
         f"updating keepalived configuration on Pi-holes",
     )
 
-    # Push to Pi-holes
+    # Push to all Pi-holes
     pushed = await _push_dhcp_config(dhcp_in_use)
     if not pushed:
         await log_event(
             "warning",
-            "Failed to push DHCP config to Pi-holes via SSH — will retry on next detection change",
+            "Failed to push DHCP config to one or more Pi-holes via SSH — "
+            "retrying every 5 minutes",
         )
 
 
@@ -3621,7 +3775,9 @@ async def get_system_settings(api_key: str = Depends(verify_api_key)):
     """Return current system settings including DHCP auto-detection state."""
     return {
         "dhcp_failover": _dhcp_auto_detected,
-        "dhcp_auto_detected": True,
+        "dhcp_auto_detected": not _dns_only_mode(),
+        "dhcp_mode": CONFIG["dhcp_mode"],
+        "dhcp_push_pending": sorted(_dhcp_push_pending),
         "ssh_available": _ssh_key_available(),
     }
 

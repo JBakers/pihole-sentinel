@@ -232,6 +232,42 @@ class TestCheckPiholeSimpleSuccess:
         assert result["dhcp_leases"] == 0
 
     @pytest.mark.asyncio
+    async def test_stale_leases_ignored_when_dhcp_disabled(self, monitor):
+        """Stale leases are not counted (or queried) when DHCP is inactive."""
+        mock_session = MagicMock()
+        mock_session.post.return_value = make_async_cm(200, AUTH_OK)
+        mock_session.get.side_effect = [
+            make_async_cm(200, STATS_OK),
+            make_async_cm(200, DHCP_DISABLED),
+            make_async_cm(200, LEASES_TWO),
+        ]
+        mock_session.delete.return_value = make_async_cm(200, {})
+
+        with patch("socket.socket", return_value=make_online_socket()):
+            with patch.object(monitor, "get_http_session", new=AsyncMock(return_value=mock_session)):
+                result = await monitor.check_pihole_simple("10.10.100.10", "pass")
+
+        assert result["dhcp_leases"] == 0
+        assert mock_session.get.call_count == 2
+
+    @pytest.mark.asyncio
+    async def test_dns_only_mode_skips_dhcp_endpoints(self, monitor):
+        """check_dhcp=False queries neither DHCP config nor leases."""
+        mock_session = MagicMock()
+        mock_session.post.return_value = make_async_cm(200, AUTH_OK)
+        mock_session.get.side_effect = [make_async_cm(200, STATS_OK)]
+        mock_session.delete.return_value = make_async_cm(200, {})
+
+        with patch("socket.socket", return_value=make_online_socket()):
+            with patch.object(monitor, "get_http_session", new=AsyncMock(return_value=mock_session)):
+                result = await monitor.check_pihole_simple("10.10.100.10", "pass", check_dhcp=False)
+
+        assert result["pihole"] is True
+        assert result["dhcp_enabled"] is None
+        assert result["dhcp_leases"] == 0
+        assert mock_session.get.call_count == 1
+
+    @pytest.mark.asyncio
     async def test_zero_stats_values(self, monitor):
         """Zero query counts are handled correctly."""
         stats_zero = {"queries": {"total": 0, "blocked": 0}, "clients": {"total": 0}}

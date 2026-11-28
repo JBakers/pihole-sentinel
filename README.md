@@ -8,7 +8,7 @@
 
 _Automatic failover • Real-time monitoring • Seamless DNS/DHCP redundancy_
 
-**Current development version:** `0.26.2`
+**Current development version:** `0.27.0`
 
 [![Version](https://img.shields.io/github/v/release/JBakers/pihole-sentinel?include_prereleases&label=version&color=blue)](https://github.com/JBakers/pihole-sentinel/releases)
 [![License](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
