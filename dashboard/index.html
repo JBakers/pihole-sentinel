@@ -2111,17 +2111,18 @@
                     failoverBody.innerHTML = failoverEvents.map((event, idx) => {
                         const eventDate = new Date(event.timestamp + ' UTC');
                         const isRecovery = event.event_type === 'recovery';
-                        const isPrimary = event.description.toLowerCase().includes('primary');
                         const uptime = idx > 0
                             ? calculateUptime(eventDate, new Date(failoverEvents[idx - 1].timestamp + ' UTC'))
                             : calculateUptime(eventDate, new Date());
 
-                        // colour: green = recovery OR primary back as master; amber = failover to secondary
-                        const isPrimaryMaster = isPrimary;
-                        const badgeStyle = isPrimaryMaster
+                        // Badge shows the node that became MASTER, parsed from the event text
+                        // ("<name> became MASTER" / "<name> reclaimed MASTER").
+                        // Green = primary reclaimed MASTER (recovery); amber = failover.
+                        const masterMatch = /^(.*?)\s+(?:became|reclaimed)\s+MASTER/i.exec(event.description || '');
+                        const badgeLabel = masterMatch ? masterMatch[1] : 'Unknown';
+                        const badgeStyle = isRecovery
                             ? 'background: #d1fae5; color: #065f46;'
                             : 'background: #fed7aa; color: #92400e;';
-                        const badgeLabel = isPrimaryMaster ? 'Primary (LXC)' : 'Secondary (RPi)';
 
                         // row highlight for recovery
                         const rowStyle = isRecovery
@@ -2134,7 +2135,7 @@
                                 <td style="padding: 12px;">${isRecovery ? '✅ ' : '🔄 '}${escapeHtml(event.description)}</td>
                                 <td style="padding: 12px;">
                                     <span style="padding: 4px 12px; border-radius: 12px; font-size: 13px; font-weight: 600; ${badgeStyle}">
-                                        ${badgeLabel}
+                                        ${escapeHtml(badgeLabel)}
                                     </span>
                                 </td>
                                 <td style="padding: 12px; color: #6b7280;">${uptime}</td>

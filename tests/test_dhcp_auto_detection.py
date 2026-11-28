@@ -343,3 +343,166 @@ class TestSshKeyAvailable:
         monitor.CONFIG["ssh"]["key_path"] = str(tmp_path / "nonexistent")
 
         assert monitor._ssh_key_available() is False
+
+
+# ─────────────────────────────────────────────────────────────────────
+# Multi-node push, retry queue and DNS-only mode
+# ─────────────────────────────────────────────────────────────────────
+
+def _three_nodes():
+    return [
+        {"index": 1, "ip": "10.10.100.10", "name": "N1", "password": "x",
+         "ssh_user": "root", "ssh_port": 22},
+        {"index": 2, "ip": "10.10.100.20", "name": "N2", "password": "x",
+         "ssh_user": "root", "ssh_port": 22},
+        {"index": 3, "ip": "10.10.100.30", "name": "N3", "password": "x",
+         "ssh_user": "admin", "ssh_port": 2222},
+    ]
+
+
+@pytest.fixture
+def ssh_ready(monitor, tmp_path):
+    ssh_key = tmp_path / "id_pihole_sentinel"
+    ssh_key.write_text("fake-key")
+    monitor.CONFIG["ssh"]["key_path"] = str(ssh_key)
+    monitor.CONFIG["nodes"] = _three_nodes()
+    monitor._dhcp_push_pending.clear()
+    return monitor
+
+
+class TestMultiNodePush:
+    """_push_dhcp_config must target every configured node."""
+
+    @pytest.mark.asyncio
+    async def test_push_targets_all_nodes(self, ssh_ready):
+        monitor = ssh_ready
+        mock_proc = AsyncMock()
+        mock_proc.returncode = 0
+        mock_proc.communicate = AsyncMock(return_value=(b"", b""))
+        calls = []
+
+        async def capture_exec(*args, **kwargs):
+            calls.append(args)
+            return mock_proc
+
+        with patch("asyncio.create_subprocess_exec", side_effect=capture_exec):
+            result = await monitor._push_dhcp_config(False)
+
+        assert result is True
+        targets = [a[a.index("--") - 1] for a in calls]
+        assert targets == ["root@10.10.100.10", "root@10.10.100.20", "admin@10.10.100.30"]
+        third = calls[2]
+        assert third[third.index("-p") + 1] == "2222"
+        assert monitor._dhcp_push_pending == {}
+
+    @pytest.mark.asyncio
+    async def test_remote_command_appends_missing_key(self, ssh_ready):
+        cmd = ssh_ready._DHCP_PUSH_COMMAND.format(val="false")
+        assert "test -f" in cmd
+        assert "grep -q '^DHCP_ENABLED='" in cmd
+        assert ">> \"$f\"" in cmd
+        assert cmd.count("DHCP_ENABLED=false") == 2
+
+    @pytest.mark.asyncio
+    async def test_partial_failure_queues_failed_node(self, ssh_ready):
+        monitor = ssh_ready
+
+        def make_proc(rc):
+            p = AsyncMock()
+            p.returncode = rc
+            p.communicate = AsyncMock(return_value=(b"", b"err"))
+            return p
+
+        async def exec_by_host(*args, **kwargs):
+            host = args[args.index("--") - 1]
+            return make_proc(255 if host.endswith(".30") else 0)
+
+        with patch("asyncio.create_subprocess_exec", side_effect=exec_by_host):
+            result = await monitor._push_dhcp_config(False)
+
+        assert result is False
+        assert monitor._dhcp_push_pending == {"10.10.100.30": False}
+
+    @pytest.mark.asyncio
+    async def test_retry_only_pending_nodes_after_interval(self, ssh_ready):
+        monitor = ssh_ready
+        monitor._dhcp_auto_detected = False
+        monitor._dhcp_push_pending["10.10.100.30"] = False
+        monitor._dhcp_push_last_attempt = 0.0
+
+        with patch.object(monitor, "_push_dhcp_config", new_callable=AsyncMock,
+                          return_value=True) as mock_push:
+            with patch.object(monitor, "log_event", new_callable=AsyncMock):
+                await monitor._retry_pending_dhcp_push()
+
+        mock_push.assert_called_once_with(False, only_ips={"10.10.100.30"})
+
+    @pytest.mark.asyncio
+    async def test_retry_waits_for_interval(self, ssh_ready):
+        import time as _time
+        monitor = ssh_ready
+        monitor._dhcp_push_pending["10.10.100.30"] = False
+        monitor._dhcp_push_last_attempt = _time.time()
+
+        with patch.object(monitor, "_push_dhcp_config", new_callable=AsyncMock) as mock_push:
+            await monitor._retry_pending_dhcp_push()
+
+        mock_push.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_detection_uses_all_nodes(self, monitor):
+        """A third node with DHCP active counts as 'in use'."""
+        monitor._dhcp_auto_detected = False
+        monitor._dhcp_detect_counter = 0
+        with patch.object(monitor, "_push_dhcp_config", new_callable=AsyncMock, return_value=True):
+            with patch.object(monitor, "log_event", new_callable=AsyncMock):
+                with patch.object(monitor, "_save_system_settings"):
+                    for _ in range(3):
+                        await monitor._update_dhcp_auto_detection(False, False, True)
+        assert monitor._dhcp_auto_detected is True
+
+
+class TestDnsOnlyMode:
+    """DHCP_MODE=disabled turns off DHCP detection and enforces DHCP_ENABLED=false."""
+
+    @pytest.mark.asyncio
+    async def test_detection_skipped_in_dns_only_mode(self, monitor):
+        monitor.CONFIG["dhcp_mode"] = "disabled"
+        monitor._dhcp_auto_detected = False
+        monitor._dhcp_detect_counter = 0
+        with patch.object(monitor, "_push_dhcp_config", new_callable=AsyncMock) as mock_push:
+            for _ in range(5):
+                await monitor._update_dhcp_auto_detection(True, True, True)
+        assert monitor._dhcp_auto_detected is False
+        assert monitor._dhcp_detect_counter == 0
+        mock_push.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_enforce_pushes_false_and_persists(self, monitor):
+        monitor.CONFIG["dhcp_mode"] = "disabled"
+        monitor._dhcp_auto_detected = True
+        monitor._system_settings["dhcp_failover"] = True
+        with patch.object(monitor, "_push_dhcp_config", new_callable=AsyncMock,
+                          return_value=True) as mock_push:
+            with patch.object(monitor, "_save_system_settings") as mock_save:
+                await monitor._enforce_dns_only_mode()
+        assert monitor._dhcp_auto_detected is False
+        mock_push.assert_called_once_with(False)
+        mock_save.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_enforce_noop_in_auto_mode(self, monitor):
+        monitor.CONFIG["dhcp_mode"] = "auto"
+        with patch.object(monitor, "_push_dhcp_config", new_callable=AsyncMock) as mock_push:
+            await monitor._enforce_dns_only_mode()
+        mock_push.assert_not_called()
+
+    def test_invalid_mode_falls_back_to_auto(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("DHCP_MODE", "bogus")
+        monkeypatch.setenv("DB_PATH", str(tmp_path / "m.db"))
+        monkeypatch.setenv("API_KEY", "k")
+        monkeypatch.setenv("NOTIFY_CONFIG_PATH", str(tmp_path / "n.json"))
+        sys.modules.pop("dashboard.monitor", None)
+        mod = importlib.import_module("dashboard.monitor")
+        assert mod.CONFIG["dhcp_mode"] == "auto"
+        assert mod._dns_only_mode() is False
