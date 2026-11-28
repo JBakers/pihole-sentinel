@@ -2,7 +2,7 @@
 
 **Last Updated:** 2026-11-28
 
-**Version:** 0.27.3
+**Version:** 0.29.0
 
 **Project:** Pi-hole Sentinel - High Availability for Pi-hole
 **Audit Status:** ✅ Production Ready (Score: 89/100 - Excellent)
@@ -360,59 +360,12 @@ Pi-hole Sentinel is a High Availability (HA) solution for Pi-hole DNS servers th
     Notification sent
     ```
 
-### Container Architecture (Docker Sidecar Model)
+### Container Architecture (archived)
 
-> **Status:** Archived proof of concept for possible v2 development.
-> See **[PLAN.md](PLAN.md)** and
-> **[docs/development/container-architecture-poc.md](docs/development/container-architecture-poc.md)**.
-
-The new container architecture runs sentinel as a sidecar alongside each Pi-hole:
-
-```
-┌──────────────────────────────────────────────────────────┐
-│                    Docker Network                         │
-│                                                          │
-│  ┌─────────────┐  ┌──────────────┐     VIP: x.x.x.100  │
-│  │  Pi-hole 1  │  │ Sentinel     │                      │
-│  │  (DNS+DHCP) │◄─│ Node 1       │  ◄── MASTER          │
-│  │  :80, :53   │  │ (keepalived  │      priority: 102   │
-│  └─────────────┘  │  + sync agent│                      │
-│                    │  :5000)      │                      │
-│                    └──────────────┘                      │
-│                                                          │
-│  ┌─────────────┐  ┌──────────────┐                      │
-│  │  Pi-hole 2  │  │ Sentinel     │                      │
-│  │  (DNS+DHCP) │◄─│ Node 2       │  ◄── BACKUP          │
-│  │  :80, :53   │  │ (keepalived  │      priority: 101   │
-│  └─────────────┘  │  + sync agent│                      │
-│                    │  :5000)      │                      │
-│                    └──────────────┘                      │
-│                                                          │
-│  ┌──────────────┐  ┌──────────────┐                     │
-│  │  Monitor     │  │  Installer   │  ◄── WEB WIZARD     │
-│  │  (Dashboard) │  │  (Wizard UI) │      :8888           │
-│  │  :8080       │  │  :8888       │      (one-time use)  │
-│  └──────────────┘  └──────────────┘                     │
-└──────────────────────────────────────────────────────────┘
-```
-
-**Key components:**
-
-- **sentinel-node** (`docker/sentinel-node/`) — Alpine container with keepalived + FastAPI sync agent
-- **sync agent** (port 5000) — Endpoints: `/health`, `/state`, `/sync/gravity`, `/sync/status`
-- **sentinel-installer** (`docker/sentinel-installer/`) — Web-based setup wizard (planned)
-- **Keepalived VRRP** — Manages VIP failover between nodes (NET_ADMIN capability)
-- **Sync token** — Peer-to-peer auth for gravity.db synchronization
-
-**Sync Agent Endpoints:**
-
-| Endpoint                 | Method | Auth     | Purpose                    |
-| ------------------------ | ------ | -------- | -------------------------- |
-| `/health`                | GET    | None     | Health check               |
-| `/state`                 | GET    | None     | VRRP state (MASTER/BACKUP) |
-| `/internal/state-change` | POST   | Internal | Keepalived notify trigger  |
-| `/sync/gravity`          | POST   | Token    | Push/pull gravity.db       |
-| `/sync/status`           | GET    | Token    | Sync status overview       |
+A Docker sidecar proof of concept was archived for possible v2 work. Its code is
+no longer in the tree; it is preserved in the tag
+`archive/container-architecture-poc-2026-08-31`. See
+[docs/development/container-architecture-poc.md](docs/development/container-architecture-poc.md).
 
 ---
 
@@ -420,77 +373,42 @@ The new container architecture runs sentinel as a sidecar alongside each Pi-hole
 
 ```
 pihole-sentinel/
-├── .git/                           # Git repository
-├── .github/                        # GitHub workflows (if any)
+├── .github/                        # Workflows, templates, quality scripts
+├── .githooks/                      # pre-commit and pre-merge-commit hooks
+├── bin/pisen                       # CLI for status, failover tests, sync
 ├── dashboard/                      # Monitor service (FastAPI)
-│   ├── monitor.py                 # Main monitoring service (FastAPI app)
+│   ├── monitor.py                 # Monitoring service, API, login
 │   ├── index.html                 # Dashboard UI
-│   ├── settings.html              # Notification settings UI
-│   └── .env.example              # Environment template
-├── keepalived/                     # Keepalived configurations
-│   ├── pihole1/                   # Primary node config templates
-│   │   └── keepalived.conf
-│   ├── pihole2/                   # Secondary node config templates
-│   │   └── keepalived.conf
-│   ├── scripts/                   # Health check & notification scripts
-│   │   ├── check_pihole_service.sh    # FTL health check
-│   │   ├── check_dhcp_service.sh      # DHCP health check
-│   │   ├── dhcp_control.sh            # Enable/disable DHCP
-│   │   ├── keepalived_notify.sh       # State transition handler
-│   │   └── notify.sh                  # Send notifications
-│   └── notify.conf.example        # Notification config template
-├── systemd/                        # Systemd service files
-│   ├── pihole-monitor.service     # Monitor service definition
-│   ├── pihole-sync.service        # Sync service definition
-│   └── pihole-sync.timer          # Sync timer (cron-like)
-├── docker/                         # Docker container definitions
-│   ├── sentinel-node/             # Production sidecar (keepalived + sync agent)
-│   │   ├── Dockerfile
-│   │   ├── entrypoint.sh
-│   │   ├── requirements.txt
-│   │   ├── keepalived/            # VRRP config templates + health checks
-│   │   └── sync_agent/agent.py    # FastAPI sync agent
-│   ├── sentinel-installer/        # Web-based installer wizard (planned)
-│   ├── mock-pihole/               # Mock Pi-hole for testing
-│   └── fake-client/               # Fake DHCP clients for testing
-├── docker-compose.poc.yml          # PoC: 2 Pi-holes + 2 sentinel-nodes + VIP
-├── docker-compose.test.yml         # Test: monitor + mock Pi-holes + clients
-├── Dockerfile.dev                  # Dev image for monitor container
-├── install.py                      # Automated setup/deployment script (1480 lines)
-├── sync-pihole-config.sh          # Configuration synchronization script
-├── requirements.txt                # Main Python dependencies
-├── system-requirements.txt         # System packages (apt/yum)
-├── PLAN.md                         # 📌 Development plan & TODO tracking
-├── docs/                           # Documentation directory
-│   ├── README.md                  # Documentation index/navigation
-│   ├── installation/
-│   │   ├── quick-start.md        # Quick installation guide
-│   │   └── existing-setup.md     # Add HA to existing Pi-holes
-│   ├── maintenance/
-│   │   └── sync.md               # Configuration synchronization
-│   ├── development/
-│   │   ├── README.md             # Development guide
-│   │   └── testing.md            # User testing procedures
-│   ├── api/
-│   │   └── README.md             # API documentation
-│   ├── configuration/            # (Future: config guides)
-│   ├── usage/                    # (Future: usage guides)
-│   └── troubleshooting/          # (Future: troubleshooting)
+│   ├── settings.html              # Settings UI
+│   ├── login.html                 # Login page
+│   └── .env.example               # Environment template
+├── keepalived/scripts/             # Installed to /usr/local/bin on every node
+│   ├── check_pihole_service.sh    # FTL health check (VRRP track script)
+│   ├── check_dhcp_service.sh      # DHCP health check
+│   ├── dhcp_control.sh            # Enable/disable DHCP
+│   ├── keepalived_notify.sh       # State transition handler
+│   └── sentinel-monitor-cmd.sh    # Forced command for the monitor's SSH key
+├── systemd/                        # pihole-monitor, pihole-sync service + timer
+├── docker/                         # Test fixtures: mock-pihole, fake-client
+├── docker-compose.test.yml         # Two-node test harness
+├── docker-compose.test-nnode.yml   # Three-node test harness
+├── Dockerfile.dev                  # Dev image for the monitor container
+├── install.py                      # Installer, deployment, uninstall
+├── sync-pihole-config.sh           # Configuration synchronization
+├── requirements.txt                # Python runtime dependencies
+├── requirements-dev.txt            # Python development dependencies
+├── system-requirements.txt         # System packages (apt)
+├── tests/                          # pytest suite
+├── docs/                           # Installation, maintenance, API, development
+├── PLAN.md                         # Development plan & TODOs
 ├── CHANGELOG.md                    # Version history
-├── README.md                       # Project overview (concise, 410 lines)
-├── LICENSE                         # GPLv3 License
-├── VERSION                         # Current version (see file)
-├── .gitignore                      # Git ignore rules
-├── .markdownlint.json             # Markdown linting config
-├── logo.svg                        # Project logo
-├── logo-horizontal.svg            # Horizontal logo variant
-└── social-preview.svg             # Social media preview image
+└── README.md                       # Project overview
 ```
 
 ### Directory Purposes
 
 - **`dashboard/`** - Self-contained monitoring service with web UI
-- **`docker/`** - Docker container definitions (sentinel-node, installer, mocks)
+- **`docker/`** - Mock Pi-hole and fake DHCP clients for the test harnesses
 - **`keepalived/`** - Bare-metal VRRP failover logic and health checks
 - **`systemd/`** - Service definitions for systemd
 - **`tests/`** - Unit tests (pytest)
@@ -620,7 +538,7 @@ pihole-sentinel/
 
 ## Important Files Reference
 
-### install.py (1480 lines)
+### install.py
 
 **Purpose:** Automated setup and deployment script
 
@@ -651,21 +569,20 @@ pihole-sentinel/
 
 **Key Functions:**
 
-- `init_db()` - Initialize SQLite schema
-- `authenticate_pihole()` - Get Pi-hole API session
-- `check_pihole_api()` - Check FTL service status
-- `check_online()` - TCP connectivity check (port 80)
-- `check_dns()` - DNS resolution test with `dig`
-- `check_dhcp()` - Query DHCP configuration via API
+- `init_db()` - Initialize SQLite schema (and migrate the old 2-node table)
+- `check_pihole_simple()` - Per-node check: online, Pi-hole API, DHCP config
+- `check_dns()` - DNS resolution and latency test with `dig`
 - `check_who_has_vip()` - Determine VIP location via ARP
-- `poll_status()` - Main polling loop (every 10 seconds)
-- `get_status()` - Current status endpoint
-- `get_history()` - Historical data endpoint
+- `monitor_loop()` - Main polling loop (every 10 seconds)
+- `send_notification()` / `check_and_send_reminders()` - Notifications
+- `verify_api_key()` - Session cookie or `X-API-Key` authentication
+- `_push_dhcp_config()` - Switch `DHCP_ENABLED` on the nodes over SSH
 
 **API Endpoints:**
 
-- `GET /` - Dashboard UI
-- `GET /settings.html` - Settings UI
+- `GET /` - Dashboard UI (login required)
+- `GET /settings.html` - Settings UI (login required)
+- `GET /login`, `POST /api/auth/login`, `POST /api/auth/logout` - Login
 - `GET /api/status` - Current status JSON
 - `GET /api/history?hours=24` - Historical data
 - `GET /api/events?limit=50` - Event timeline
@@ -677,13 +594,11 @@ pihole-sentinel/
 **Database Schema:**
 
 ```sql
-status_history (
-    id, timestamp, primary_state, secondary_state,
-    primary_has_vip, secondary_has_vip,
-    primary_online, secondary_online,
-    primary_pihole, secondary_pihole,
-    primary_dns, secondary_dns,
-    dhcp_leases, primary_dhcp, secondary_dhcp
+poll_cycles (id, timestamp, dhcp_leases)
+
+node_status (
+    id, poll_id, node_index, node_name, vrrp_state,
+    has_vip, online, pihole_ok, dns_ok, dhcp_ok
 )
 
 events (
@@ -705,7 +620,7 @@ events (
 
 - Reads `$INTERFACE` from environment (no hardcoded `eth0`)
 - Calls `dhcp_control.sh` to enable/disable DHCP
-- Sends notifications via `notify.sh` (async)
+- Notifications are sent by the monitor service, not by this script
 - Logs to `/var/log/keepalived-notify.log`
 
 ### sync-pihole-config.sh
@@ -755,7 +670,7 @@ tail -f /var/log/keepalived-notify.log
 ip neigh show               # ARP table (VIP detection)
 dig @<VIP> example.com      # Test DNS through VIP
 sqlite3 /opt/pihole-monitor/monitor.db \
-  "SELECT * FROM status_history ORDER BY timestamp DESC LIMIT 5;"
+  "SELECT * FROM poll_cycles ORDER BY id DESC LIMIT 5;"
 ```
 
 ---

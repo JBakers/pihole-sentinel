@@ -95,7 +95,7 @@ The setup script will **automatically**:
 - Install dependencies on all servers
 - Configure keepalived on both Pi-holes
 - Deploy the monitor service with dashboard
-- Generate and inject an API key
+- Ask for a dashboard password (stored as a scrypt hash) and generate an API key for scripts
 - Start all services
 - Configure timezone and NTP
 - Clean up sensitive files
@@ -111,7 +111,7 @@ All services deployed and started successfully!
 You can now access the dashboard at: http://10.10.100.30:8080
 ```
 
-**That's it.** No manual API key configuration is needed — install.py handles everything.
+**That's it.** Log in with the dashboard password you chose during setup.
 
 ---
 
@@ -190,7 +190,9 @@ ssh root@10.10.100.10 systemctl start pihole-FTL
 
 ### Security
 
-- API key authentication on all endpoints
+- Dashboard login with a password (HttpOnly session cookie), API key for scripts
+- The monitor's SSH key only works for one command on the Pi-holes (switching
+  `DHCP_ENABLED`), and only from the monitor's IP
 - CORS restricted
 - No credential exposure
 - Passwords stored as environment variables
