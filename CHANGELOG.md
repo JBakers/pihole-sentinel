@@ -1,3 +1,12 @@
+## [0.30.2] - 2026-11-28
+
+### Fixed
+
+- The installer tried to install a package called `curlminisign`: in 0.30.0
+  `minisign` was appended to `system-requirements.txt` without a newline
+  after `curl`. Both are now separate lines, and a test checks that the file
+  ends with a newline and lists both packages.
+
 ## [0.30.1] - 2026-11-28
 
 ### Fixed
