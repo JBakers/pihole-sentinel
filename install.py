@@ -1578,6 +1578,9 @@ DB_PATH=/opt/pihole-monitor/monitor.db
 # API Security
 API_KEY={api_key}
 
+# DHCP handling: auto (detect DHCP on the Pi-holes) or disabled (DNS-only HA)
+DHCP_MODE={'auto' if self.config.get('dhcp_enabled', False) else 'disabled'}
+
 # SSH Access to Pi-holes (for DHCP failover auto-push)
 SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
 """
