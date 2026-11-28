@@ -1,3 +1,20 @@
+## [0.30.1] - 2026-11-28
+
+### Fixed
+
+- Release signing failed with "base64 conversion failed" when the
+  `MINISIGN_SECRET_KEY` secret was pasted with a wrapped key line, a leading
+  blank line, extra spaces, Windows line endings or without the comment line.
+  The release job now rebuilds the key file from the base64 part of the
+  secret and reports clearly when the secret holds no minisign key. 0.30.0
+  was never published because of this; 0.30.1 is the first signed release.
+
+### Security
+
+- New release signing key (`keys/release-signing.pub`, key ID
+  1DB13447697E2E9C). The 0.30.0 key was never used for a published release
+  and its secret half no longer exists.
+
 ## [0.30.0] - 2026-11-28
 
 One-click update: the green "new version available" banner in the dashboard

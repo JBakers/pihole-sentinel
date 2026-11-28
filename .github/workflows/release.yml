@@ -57,7 +57,16 @@ jobs:
           sha256sum "pihole-sentinel-${VERSION}.tar.gz" pihole-sentinel.tar.gz > SHA256SUMS
           keyfile="$(mktemp)"
           trap 'shred -u "$keyfile" 2>/dev/null || rm -f "$keyfile"' EXIT
-          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$keyfile"
+          # Rebuild the key file from the secret: copying the key from a
+          # terminal often wraps the long base64 line, adds a leading blank
+          # line or spaces, or drops the comment line. Keep only the base64.
+          keyline="$(printf '%s\n' "$MINISIGN_SECRET_KEY" | tr -d '\r' \
+            | grep -v '^[[:space:]]*untrusted comment:' | tr -d '[:space:]')"
+          if ! printf '%s' "$keyline" | grep -Eq '^[A-Za-z0-9+/]{200,}={0,2}$'; then
+            echo "::error::MINISIGN_SECRET_KEY does not contain a minisign secret key (expected about 212 base64 characters, found ${#keyline})"
+            exit 1
+          fi
+          printf 'untrusted comment: minisign secret key\n%s\n' "$keyline" > "$keyfile"
           # The trusted comment binds the signature to this version, so an
           # older signed SHA256SUMS cannot be passed off as a newer release.
           minisign -S -s "$keyfile" -m SHA256SUMS -t "pihole-sentinel v${VERSION}" </dev/null
