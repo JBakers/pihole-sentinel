@@ -30,7 +30,11 @@
 All API endpoints (except the login page and `/api/auth/*`) require one of:
 
 - **A login session** (the dashboard): `POST /api/auth/login` with the dashboard
-  password sets an HttpOnly, `SameSite=Strict` cookie that is valid for 7 days.
+  password sets an HttpOnly, `SameSite=Strict` cookie that is valid for 90 days
+  (`SESSION_TTL_DAYS` in the monitor `.env`, 1 to 365). Sessions survive a
+  monitor restart and a one-click update: the monitor keeps a SHA-256 hash of
+  each session token (never the token) in `/opt/pihole-monitor/sessions.json`
+  (mode 0600). Setting a new dashboard password logs every browser out.
   Writes made with the cookie must come from the same origin.
 - **An API key** (scripts, the `pisen` CLI): the `X-API-Key` header.
 
@@ -261,12 +265,13 @@ release signing key on the monitor. Step states: `pending`, `running`, `ok`,
 POST /api/update/start
 Content-Type: application/json
 
-{ "password": "<dashboard password>", "action": "update" }
+{ "action": "update" }
 ```
 
-**Authentication:** a logged-in dashboard session **and** the dashboard
-password. The API key is refused (403), so scripts and `pisen` cannot start
-updates. Wrong passwords count towards the login rate limit (5 per 5 minutes).
+**Authentication:** a logged-in dashboard session from the dashboard's own
+origin. The API key is refused (403), so scripts and `pisen` cannot start
+updates. Since 0.31.0 the password is not asked again; a `password` field sent
+by an older dashboard is ignored.
 
 `action` is `update` (default) or `rollback`. An update always targets the
 latest release reported by `/api/check-update` and only when it is newer than
@@ -275,10 +280,9 @@ the monitor. See [Updating](../maintenance/updating.md) for what happens next.
 | Status | Meaning                                         |
 | ------ | ----------------------------------------------- |
 | 200    | Request accepted; poll `/api/update/status`     |
-| 401    | Wrong password                                  |
+| 401    | Not logged in                                   |
 | 403    | Not a dashboard session, or cross-origin        |
 | 409    | No newer release, or an update is running       |
-| 429    | Too many wrong passwords                        |
 | 503    | Updater not installed on this monitor           |
 
 ---
