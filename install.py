@@ -1299,7 +1299,7 @@ class SetupConfig:
         print(f"{Colors.YELLOW}This is the same password you use to login to the Pi-hole web interface.{Colors.END}")
         print(f"\n{Colors.CYAN}How to find your Pi-hole password:{Colors.END}")
         print(f"  1. If you know it: Use your existing Pi-hole admin password")
-        print(f"  2. If you forgot it: SSH to Pi-hole and run: {Colors.BOLD}pihole -a -p{Colors.END}")
+        print(f"  2. If you forgot it: SSH to Pi-hole and run: {Colors.BOLD}pihole setpassword{Colors.END}")
         print(f"  3. First time setup: The password was shown during Pi-hole installation")
         print(
             f"\n{Colors.GREEN}Tip: You can test if password works by logging into http://<pihole-ip>/admin{Colors.END}\n"
@@ -1506,6 +1506,92 @@ SECONDARY_IP={self.config['secondary_ip']}
 DHCP_ENABLED={'true' if self.config.get('dhcp_enabled', False) else 'false'}
 """
 
+    def _ssh_capture(self, host, user, port, command, timeout=20):
+        """Run a read-only command over the installer SSH key and return stdout.
+
+        Returns None when no key is configured, the host is unreachable or
+        the command fails. Output is returned to the caller only and never
+        printed, so it may safely carry secrets.
+        """
+        key_path = self.config.get("ssh_key_path")
+        if not key_path or not host:
+            return None
+        try:
+            result = subprocess.run(
+                [
+                    "ssh",
+                    "-i",
+                    key_path,
+                    "-p",
+                    str(port),
+                    "-o",
+                    "BatchMode=yes",
+                    "-o",
+                    "StrictHostKeyChecking=accept-new",
+                    "-o",
+                    "ConnectTimeout=10",
+                    f"{user}@{host}",
+                    command,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return result.stdout if result.returncode == 0 else None
+
+    @staticmethod
+    def _parse_sync_conf(content):
+        """Parse SYNC_* settings from an existing sync.conf (KEY=value lines)."""
+        values = {}
+        for line in (content or "").splitlines():
+            line = line.strip()
+            if not line.startswith("SYNC_") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            value = value.strip().strip("'\"")
+            # Only plain tokens: these values end up in a file that is sourced
+            if re.fullmatch(r"[A-Za-z0-9_.]{1,64}", key) and re.fullmatch(r"[A-Za-z0-9_.]{0,64}", value):
+                values[key] = value
+        return values
+
+    _API_KEY_PATTERN = re.compile(r"^[A-Za-z0-9_\-]{20,128}$")
+
+    def _read_existing_api_key(self):
+        """Return API_KEY from an existing /opt/pihole-monitor/.env, or None.
+
+        The value is never printed or logged. Only URL-safe tokens are
+        accepted, so a malformed or tampered value is ignored and a fresh
+        key is generated instead.
+        """
+        env_path = "/opt/pihole-monitor/.env"
+        content = ""
+        if self.config.get("separate_monitor") and self.config.get("monitor_ip"):
+            user = self.config.get("monitor_ssh_user", "root")
+            content = self._ssh_capture(
+                self.config["monitor_ip"],
+                user,
+                self.config.get("monitor_ssh_port", "22"),
+                f"{self._s(user)}grep -m1 -- '^API_KEY=' {env_path}",
+            )
+        else:
+            try:
+                if os.path.exists(env_path):
+                    with open(env_path, "r") as f:
+                        content = f.read()
+            except OSError:
+                return None
+        if not content:
+            return None
+
+        for line in content.splitlines():
+            if line.startswith("API_KEY="):
+                value = line.split("=", 1)[1].strip().strip("'\"")
+                if self._API_KEY_PATTERN.match(value):
+                    return value
+        return None
+
     def generate_configs(self):
         """Generate configuration files."""
         print("\n=== Generating Configuration Files ===")
@@ -1526,6 +1612,13 @@ DHCP_ENABLED={'true' if self.config.get('dhcp_enabled', False) else 'false'}
                                 break
                 except:
                     pass
+
+            # Reuse the key of an existing monitor installation so open
+            # dashboard tabs and API clients keep working after a reinstall
+            if not api_key:
+                api_key = self._read_existing_api_key()
+                if api_key:
+                    print("✓ Reusing the existing dashboard API key")
 
             # Generate new key if still not found
             if not api_key:
@@ -1662,6 +1755,10 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
             )
             subprocess.run(
                 ["sudo", "cp", "dashboard/settings.html", "/opt/pihole-monitor/"],
+                check=True,
+            )
+            subprocess.run(
+                ["sudo", "cp", "VERSION", "/opt/pihole-monitor/VERSION"],
                 check=True,
             )
             subprocess.run(
@@ -1977,6 +2074,9 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
                 f"{S}cp {staging_dir}/monitor.env /opt/pihole-monitor/.env",
                 f"{S}cp {staging_dir}/pihole-monitor.service /etc/systemd/system/",
                 f"{S}cp {staging_dir}/VERSION /opt/VERSION",
+                # monitor.py reads VERSION from its own directory first; keep that
+                # copy in sync so a stale file there cannot shadow /opt/VERSION.
+                f"{S}cp {staging_dir}/VERSION /opt/pihole-monitor/VERSION",
             ]
             for cmd in commands:
                 self.remote_exec(host, user, port, cmd, password)
@@ -2106,6 +2206,7 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
                 f"{S}chown pihole-monitor:pihole-monitor /etc/pihole-sentinel",
                 f"{S}chmod 755 /etc/pihole-sentinel",
                 f"{S}chmod 644 /opt/VERSION",
+                f"{S}chmod 644 /opt/pihole-monitor/VERSION",
             ]
             for cmd in perms_commands:
                 self.remote_exec(host, user, port, cmd, password)
@@ -2422,6 +2523,25 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
         try:
             print(f"\nDeploying sync service to primary Pi-hole ({host})...")
 
+            # Keep the user's existing sync choices on a reinstall
+            existing_sync = self._parse_sync_conf(
+                self._ssh_capture(host, user, port, f"{self._s(user)}cat /etc/pihole-sentinel/sync.conf")
+            )
+            if existing_sync:
+                print("├─ Keeping settings from the existing sync.conf")
+
+            # DNS-only mode: nothing DHCP-related may be synced, whatever the old file said
+            dns_only = not self.config.get("dhcp_enabled", False)
+            forced = {"SYNC_DHCP_LEASES": "false", "SYNC_CONFIG_DHCP": "false"} if dns_only else {}
+
+            def opt(option_key, conf_key, default):
+                """Explicit option > DNS-only override > existing sync.conf > default."""
+                if option_key in sync_options:
+                    return sync_options[option_key]
+                if conf_key in forced:
+                    return forced[conf_key]
+                return existing_sync.get(conf_key, default)
+
             # Generate sync config
             nodes = self.config.get("nodes", [])
             # Star topology: node 1 (hub) syncs to every other node.
@@ -2435,16 +2555,16 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
                 f"# Star topology: hub pushes to all peers (nodes 2..N)",
                 f'SYNC_PEER_IPS="{peer_ips}"',
                 f"SYNC_INTERVAL_MINUTES={sync_interval}",
-                f"SYNC_GRAVITY={sync_options.get('gravity', 'true')}",
-                f"SYNC_CUSTOM_DNS={sync_options.get('custom_dns', 'true')}",
-                f"SYNC_CNAME={sync_options.get('cname', 'true')}",
-                f"SYNC_DHCP_LEASES={sync_options.get('dhcp_leases', 'true')}",
-                f"SYNC_CONFIG_DHCP={sync_options.get('config_dhcp', 'true')}",
-                f"SYNC_CONFIG_DHCP_EXCLUDE_ACTIVE={sync_options.get('dhcp_exclude_active', 'true')}",
-                f"SYNC_CONFIG_DNS={sync_options.get('config_dns', 'true')}",
-                f"SYNC_CONFIG_DNS_EXCLUDE_UPSTREAMS={sync_options.get('dns_exclude_upstreams', 'true')}",
-                f"SYNC_RESTART_FTL={sync_options.get('restart_ftl', 'true')}",
-                f"SYNC_MAX_BACKUPS={sync_options.get('max_backups', '3')}",
+                f"SYNC_GRAVITY={opt('gravity', 'SYNC_GRAVITY', 'true')}",
+                f"SYNC_CUSTOM_DNS={opt('custom_dns', 'SYNC_CUSTOM_DNS', 'true')}",
+                f"SYNC_CNAME={opt('cname', 'SYNC_CNAME', 'true')}",
+                f"SYNC_DHCP_LEASES={opt('dhcp_leases', 'SYNC_DHCP_LEASES', 'true')}",
+                f"SYNC_CONFIG_DHCP={opt('config_dhcp', 'SYNC_CONFIG_DHCP', 'true')}",
+                f"SYNC_CONFIG_DHCP_EXCLUDE_ACTIVE={opt('dhcp_exclude_active', 'SYNC_CONFIG_DHCP_EXCLUDE_ACTIVE', 'true')}",
+                f"SYNC_CONFIG_DNS={opt('config_dns', 'SYNC_CONFIG_DNS', 'true')}",
+                f"SYNC_CONFIG_DNS_EXCLUDE_UPSTREAMS={opt('dns_exclude_upstreams', 'SYNC_CONFIG_DNS_EXCLUDE_UPSTREAMS', 'true')}",
+                f"SYNC_RESTART_FTL={opt('restart_ftl', 'SYNC_RESTART_FTL', 'true')}",
+                f"SYNC_MAX_BACKUPS={opt('max_backups', 'SYNC_MAX_BACKUPS', '3')}",
             ]
             sync_conf = "\n".join(sync_conf_lines) + "\n"
 

@@ -133,6 +133,15 @@ for peer in $SYNC_PEER_IPS; do
     validate_ip "$peer" "SYNC_PEER_IPS entry"
 done
 
+# Private working directory for temporary files (never fixed /tmp paths:
+# this script runs as root and handles pihole.toml, which holds pwhash)
+WORK_DIR=$(mktemp -d /tmp/pihole-sync.XXXXXXXX) || {
+    echo -e "${RED}[ERROR] Could not create a temporary directory${NC}"
+    exit 1
+}
+chmod 700 "$WORK_DIR"
+trap 'rm -rf -- "$WORK_DIR"' EXIT
+
 # Convert to lowercase
 NODE_TYPE=$(echo "$NODE_TYPE" | tr '[:upper:]' '[:lower:]')
 
@@ -250,22 +259,27 @@ sync_from_primary() {
         log_info "Skipping DHCP leases (SYNC_DHCP_LEASES=false)"
     fi
 
+    # Remember owner and mode of pihole.toml (it holds pwhash); restored below
+    touch "${WORK_DIR}/pihole.toml.ref"
+    chown --reference="${PIHOLE_DIR}/pihole.toml" "${WORK_DIR}/pihole.toml.ref" 2>/dev/null || true
+    chmod --reference="${PIHOLE_DIR}/pihole.toml" "${WORK_DIR}/pihole.toml.ref" 2>/dev/null || true
+
     # Sync Pi-hole DHCP configuration from pihole.toml
     # (Only the [dhcp] section — never overwrites the whole file)
     if [ "$SYNC_CONFIG_DHCP" = "true" ] || [ "$SYNC_CONFIG_DNS" = "true" ]; then
         log_info "Downloading remote pihole.toml for selective sync..."
-        rsync -avz --progress "root@${PRIMARY_IP}:${PIHOLE_DIR}/pihole.toml" "/tmp/pihole.toml.remote" || {
+        rsync -avz --progress "root@${PRIMARY_IP}:${PIHOLE_DIR}/pihole.toml" "${WORK_DIR}/pihole.toml.remote" || {
             log_warn "Failed to download pihole.toml"
         }
     fi
 
-    if [ "$SYNC_CONFIG_DHCP" = "true" ] && [ -f "/tmp/pihole.toml.remote" ]; then
+    if [ "$SYNC_CONFIG_DHCP" = "true" ] && [ -f "${WORK_DIR}/pihole.toml.remote" ]; then
         log_info "Syncing DHCP configuration..."
 
         # Extract [dhcp] section from remote (everything between [dhcp] and next [section])
-        sed -n '/^\[dhcp\]/,/^\[/{ /^\[dhcp\]/p; /^\[/!p; }' "/tmp/pihole.toml.remote" > /tmp/dhcp_remote.toml
+        sed -n '/^\[dhcp\]/,/^\[/{ /^\[dhcp\]/p; /^\[/!p; }' "${WORK_DIR}/pihole.toml.remote" > "${WORK_DIR}/dhcp_remote.toml"
 
-        if [ -s /tmp/dhcp_remote.toml ]; then
+        if [ -s "${WORK_DIR}/dhcp_remote.toml" ]; then
             # Preserve local DHCP active state
             if [ "$SYNC_CONFIG_DHCP_EXCLUDE_ACTIVE" = "true" ]; then
                 local_dhcp_active=$(sed -n '/^\[dhcp\]/,/^\[/{ /^[[:space:]]*active = /p; }' "${PIHOLE_DIR}/pihole.toml" | head -n1)
@@ -278,7 +292,7 @@ sync_from_primary() {
             # We insert just before the next section header after where [dhcp] was
             # Simpler: append [dhcp] block at the end (pihole-FTL tolerates section order)
             printf '\n' >> "${PIHOLE_DIR}/pihole.toml"
-            cat /tmp/dhcp_remote.toml >> "${PIHOLE_DIR}/pihole.toml"
+            cat "${WORK_DIR}/dhcp_remote.toml" >> "${PIHOLE_DIR}/pihole.toml"
 
             # Restore local DHCP active state
             if [ "$SYNC_CONFIG_DHCP_EXCLUDE_ACTIVE" = "true" ] && [ -n "$local_dhcp_active" ]; then
@@ -287,19 +301,19 @@ sync_from_primary() {
             fi
             log_info "DHCP configuration synced"
         fi
-        rm -f /tmp/dhcp_remote.toml
+        rm -f "${WORK_DIR}/dhcp_remote.toml"
     elif [ "$SYNC_CONFIG_DHCP" != "true" ]; then
         log_info "Skipping DHCP config (SYNC_CONFIG_DHCP=false)"
     fi
 
     # Sync DNS configuration from pihole.toml (hosts/upstream settings)
-    if [ "$SYNC_CONFIG_DNS" = "true" ] && [ -f "/tmp/pihole.toml.remote" ]; then
+    if [ "$SYNC_CONFIG_DNS" = "true" ] && [ -f "${WORK_DIR}/pihole.toml.remote" ]; then
         log_info "Syncing DNS configuration..."
 
         # Extract [dns] section from remote
-        sed -n '/^\[dns\]/,/^\[/{ /^\[dns\]/p; /^\[/!p; }' "/tmp/pihole.toml.remote" > /tmp/dns_remote.toml
+        sed -n '/^\[dns\]/,/^\[/{ /^\[dns\]/p; /^\[/!p; }' "${WORK_DIR}/pihole.toml.remote" > "${WORK_DIR}/dns_remote.toml"
 
-        if [ -s /tmp/dns_remote.toml ]; then
+        if [ -s "${WORK_DIR}/dns_remote.toml" ]; then
             # Preserve local DNS settings that are node-specific
             local_dns_listening=$(sed -n '/^\[dns\]/,/^\[/{ /^[[:space:]]*listeningMode = /p; }' "${PIHOLE_DIR}/pihole.toml" | head -n1)
             if [ "$SYNC_CONFIG_DNS_EXCLUDE_UPSTREAMS" = "true" ]; then
@@ -309,7 +323,7 @@ sync_from_primary() {
             # Replace local [dns] section with remote
             sed -i '/^\[dns\]/,/^\[/{ /^\[dns\]/d; /^\[/!d; }' "${PIHOLE_DIR}/pihole.toml"
             printf '\n' >> "${PIHOLE_DIR}/pihole.toml"
-            cat /tmp/dns_remote.toml >> "${PIHOLE_DIR}/pihole.toml"
+            cat "${WORK_DIR}/dns_remote.toml" >> "${PIHOLE_DIR}/pihole.toml"
 
             # Restore node-specific DNS settings
             if [ -n "$local_dns_listening" ]; then
@@ -321,21 +335,22 @@ sync_from_primary() {
             fi
             log_info "DNS configuration synced"
         fi
-        rm -f /tmp/dns_remote.toml
+        rm -f "${WORK_DIR}/dns_remote.toml"
     elif [ "$SYNC_CONFIG_DNS" != "true" ]; then
         log_info "Skipping DNS config (SYNC_CONFIG_DNS=false)"
     fi
 
     # Cleanup remote toml
-    rm -f /tmp/pihole.toml.remote
+    rm -f "${WORK_DIR}/pihole.toml.remote"
 
     # Set correct permissions
     chown pihole:pihole "${PIHOLE_DIR}/gravity.db" 2>/dev/null || true
     chown pihole:pihole "${PIHOLE_DIR}/custom.list" 2>/dev/null || true
-    chown root:root "${PIHOLE_DIR}/pihole.toml" 2>/dev/null || true
     chmod 644 "${PIHOLE_DIR}/gravity.db" 2>/dev/null || true
     chmod 644 "${PIHOLE_DIR}/custom.list" 2>/dev/null || true
-    chmod 644 "${PIHOLE_DIR}/pihole.toml" 2>/dev/null || true
+    # pihole.toml keeps its original owner and mode (never world-readable by force)
+    chown --reference="${WORK_DIR}/pihole.toml.ref" "${PIHOLE_DIR}/pihole.toml" 2>/dev/null || true
+    chmod --reference="${WORK_DIR}/pihole.toml.ref" "${PIHOLE_DIR}/pihole.toml" 2>/dev/null || true
 
     # Restart Pi-hole
     log_info "Restarting Pi-hole..."
@@ -435,10 +450,22 @@ sync_to_peer() {
     if [ "$SYNC_CONFIG_DHCP" = "true" ] || [ "$SYNC_CONFIG_DNS" = "true" ]; then
         log_info "Pushing Pi-hole configuration (section-based)..."
 
-        # Copy primary toml to secondary as staging file
-        rsync -avz --progress "${PIHOLE_DIR}/pihole.toml" "root@${SECONDARY_IP}:/tmp/pihole.toml.new"
+        # Stage the primary toml in a private, unpredictable directory on the peer
+        # (a fixed /tmp path could be pre-created as a symlink by another user)
+        local remote_tmp
+        remote_tmp=$(ssh "root@${SECONDARY_IP}" "mktemp -d /tmp/pihole-sync.XXXXXXXX") || {
+            log_error "Could not create a staging directory on ${SECONDARY_IP}"
+            exit 1
+        }
+        if ! [[ "$remote_tmp" =~ ^/tmp/pihole-sync\.[A-Za-z0-9]+$ ]]; then
+            log_error "Unexpected staging directory on ${SECONDARY_IP}: ${remote_tmp}"
+            exit 1
+        fi
+        local STAGED_REMOTE="${remote_tmp}/pihole.toml.new"
+
+        rsync -avz --progress "${PIHOLE_DIR}/pihole.toml" "root@${SECONDARY_IP}:${STAGED_REMOTE}"
         # Ensure staging file is writable by root (rsync may preserve source owner)
-        ssh "root@${SECONDARY_IP}" "chown root:root /tmp/pihole.toml.new && chmod 600 /tmp/pihole.toml.new"
+        ssh "root@${SECONDARY_IP}" "chown root:root ${STAGED_REMOTE} && chmod 600 ${STAGED_REMOTE}"
 
         # ━━━ Preserve ALL node-specific values on the secondary ━━━
         # SECURITY: all operations run in a single remote heredoc session.
@@ -458,18 +485,19 @@ sync_to_peer() {
         # All python3 preserve blocks read values from the live TOML file directly,
         # so no secrets are passed as command-line arguments or environment variables.
 
-        ssh "root@${SECONDARY_IP}" PIHOLE_DIR="${PIHOLE_DIR}"             SYNC_DHCP="${SYNC_CONFIG_DHCP}"             SYNC_DHCP_EXCL="${SYNC_CONFIG_DHCP_EXCLUDE_ACTIVE}"             SYNC_DNS="${SYNC_CONFIG_DNS}"             SYNC_DNS_EXCL_UP="${SYNC_CONFIG_DNS_EXCLUDE_UPSTREAMS}"             bash << 'REMOTE_PRESERVE'
+        ssh "root@${SECONDARY_IP}" PIHOLE_DIR="${PIHOLE_DIR}"             SYNC_DHCP="${SYNC_CONFIG_DHCP}"             SYNC_DHCP_EXCL="${SYNC_CONFIG_DHCP_EXCLUDE_ACTIVE}"             SYNC_DNS="${SYNC_CONFIG_DNS}"             SYNC_DNS_EXCL_UP="${SYNC_CONFIG_DNS_EXCLUDE_UPSTREAMS}"             STAGED="${STAGED_REMOTE}"             bash << 'REMOTE_PRESERVE'
 set -e
 LOGFILE="/var/log/pihole-sync.log"
 ts() { date '+%Y-%m-%d %H:%M:%S'; }
 LIVE="$PIHOLE_DIR/pihole.toml"
-STAGED="/tmp/pihole.toml.new"
+# STAGED (the private staging file) is passed in via the environment
 
 # 1. Preserve pwhash (indented key, hash contains $, |, & — use python3 for safe swap)
 # SECURITY: read pwhash directly from file, never expose in process args or env
 python3 << 'PYPRESERVE_PWHASH'
 import re, sys
-LIVE, STAGED = "/etc/pihole/pihole.toml", "/tmp/pihole.toml.new"
+import os
+LIVE, STAGED = "/etc/pihole/pihole.toml", os.environ["STAGED"]
 # Extract pwhash line from live file
 pw_line = None
 with open(LIVE) as f:
@@ -505,7 +533,8 @@ if [ "$SYNC_DNS" = "true" ] && [ "$SYNC_DNS_EXCL_UP" = "true" ]; then
     if python3 << 'PYPRESERVE_UPSTREAMS'
 import sys
 LIVE = "/etc/pihole/pihole.toml"
-STAGED = "/tmp/pihole.toml.new"
+import os
+STAGED = os.environ["STAGED"]
 # Extract upstreams line from live [dns] section
 up_line = None
 in_dns = False
@@ -553,7 +582,8 @@ fi
 # 5. Preserve webserver domain (indented key, e.g. 'pihole2.home')
 # SECURITY: read directly from file, not via process args
 if python3 << 'PYPRESERVE_DOMAIN'
-LIVE, STAGED = "/etc/pihole/pihole.toml", "/tmp/pihole.toml.new"
+import os
+LIVE, STAGED = "/etc/pihole/pihole.toml", os.environ["STAGED"]
 import sys
 domain_line = None
 with open(LIVE) as f:
@@ -580,7 +610,8 @@ fi
 # SECURITY: read directly from file, not via process args
 if python3 << 'PYPRESERVE_CERT'
 import sys
-LIVE, STAGED = "/etc/pihole/pihole.toml", "/tmp/pihole.toml.new"
+import os
+LIVE, STAGED = "/etc/pihole/pihole.toml", os.environ["STAGED"]
 cert_line = None
 with open(LIVE) as f:
     for line in f:
@@ -606,7 +637,10 @@ echo "$(ts) - All node-specific values preserved" >> "$LOGFILE"
 REMOTE_PRESERVE
         log_info "Preserved secondary node-specific settings"
 
-        ssh "root@${SECONDARY_IP}" "mv /tmp/pihole.toml.new ${PIHOLE_DIR}/pihole.toml"
+        # Keep the peer's original owner and mode of pihole.toml, then swap it in
+        ssh "root@${SECONDARY_IP}" "chown --reference=${PIHOLE_DIR}/pihole.toml ${STAGED_REMOTE} 2>/dev/null; \
+            chmod --reference=${PIHOLE_DIR}/pihole.toml ${STAGED_REMOTE} 2>/dev/null; \
+            mv -- ${STAGED_REMOTE} ${PIHOLE_DIR}/pihole.toml && rm -rf -- ${remote_tmp}"
         log_info "Pi-hole configuration pushed"
     else
         log_info "Skipping Pi-hole config (SYNC_CONFIG_DHCP and SYNC_CONFIG_DNS both false)"
@@ -614,8 +648,7 @@ REMOTE_PRESERVE
 
     # Fix permissions on secondary
     ssh "root@${SECONDARY_IP}" "chown pihole:pihole ${PIHOLE_DIR}/gravity.db ${PIHOLE_DIR}/custom.list 2>/dev/null || true && \
-        chown root:root ${PIHOLE_DIR}/pihole.toml 2>/dev/null || true && \
-        chmod 644 ${PIHOLE_DIR}/gravity.db ${PIHOLE_DIR}/custom.list ${PIHOLE_DIR}/pihole.toml 2>/dev/null || true"
+        chmod 644 ${PIHOLE_DIR}/gravity.db ${PIHOLE_DIR}/custom.list 2>/dev/null || true"
 
     # Start Pi-hole on secondary
     log_info "Starting Pi-hole on secondary..."

@@ -1,3 +1,55 @@
+## [0.27.3] - 2026-11-28
+
+### Security
+
+- `notify.sh` no longer `source`s `/etc/pihole-sentinel/notify.conf`. The
+  file is parsed as `KEY="value"` data with an allowlist of keys, so its
+  contents can never run commands as root. This matters when the monitor and
+  a Pi-hole share a host: the monitor service user writes that file, while
+  keepalived runs `notify.sh` as root. Symlinked or world-writable files are
+  refused; the old check also wrongly refused world-readable files.
+- `sync-pihole-config.sh` no longer uses fixed paths in `/tmp`. Temporary
+  files go to a private `mktemp -d` directory on the hub and on each peer,
+  which rules out symlink attacks on files that hold `pwhash`.
+- `sync-pihole-config.sh` keeps the original owner and mode of
+  `pihole.toml` instead of forcing `root:root 644` after a sync.
+
+### Fixed
+
+- The installer reuses the dashboard API key of an existing monitor install
+  (read from `/opt/pihole-monitor/.env` over SSH, never printed). Before, every
+  run made a new key and open dashboard tabs failed with 403.
+- The installer keeps the choices in an existing
+  `/etc/pihole-sentinel/sync.conf`. In DNS-only mode it always writes
+  `SYNC_DHCP_LEASES=false` and `SYNC_CONFIG_DHCP=false`; before, it wrote
+  `true` for both on every install.
+- The dashboard and settings page reload once (at most every 60 seconds) when
+  the API key was rotated, instead of failing every call with 403.
+- The installer points to `pihole setpassword` (Pi-hole v6) instead of the v5
+  command `pihole -a -p`.
+
+### Documentation
+
+- README: the upgrade section was wrong (`/opt/pihole-monitor` is not a git
+  checkout). It now describes upgrading by running the new release's
+  installer and lists what is kept.
+- Quick start and existing-setup guides: "2 or more" Pi-holes and the same
+  download command as the README.
+
+## [0.27.2] - 2026-11-28
+
+### Fixed
+
+- `check_pihole_service.sh` now reads the DHCP state with
+  `pihole-FTL --config dhcp.active` instead of a `sed` range over
+  `pihole.toml`. The range could run on into later tables with their own
+  `active = true`, so the health check failed on nodes with DHCP disabled.
+  On a DNS-only cluster this dropped the primary's priority by 60 and kept
+  the VIP on a lower-priority node.
+- The installer now also copies `VERSION` to `/opt/pihole-monitor/VERSION`.
+  The monitor reads that file first, so a stale copy there made the
+  dashboard show an old version and a false "update available" banner.
+
 ## [0.27.1] - 2026-11-28
 
 ### Fixed
