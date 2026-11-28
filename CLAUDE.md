@@ -2,7 +2,7 @@
 
 **Last Updated:** 2026-11-28
 
-**Version:** 0.27.3
+**Version:** 0.28.0
 
 **Project:** Pi-hole Sentinel - High Availability for Pi-hole
 **Audit Status:** ✅ Production Ready (Score: 89/100 - Excellent)

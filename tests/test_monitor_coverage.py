@@ -731,7 +731,13 @@ FAKE_HTML = "<html><head></head><body>Dashboard</body></html>"
 
 
 class TestServeHtml:
-    """Test dashboard HTML serving."""
+    """Test dashboard HTML serving (with a login session)."""
+
+    @pytest.fixture(autouse=True)
+    def _logged_in(self, client, monitor):
+        client.cookies.set(monitor.SESSION_COOKIE, monitor.create_session())
+        yield
+        client.cookies.clear()
 
     def test_serve_index_returns_html(self, client):
         with patch("builtins.open", create=True) as mock_open:
@@ -741,7 +747,7 @@ class TestServeHtml:
             resp = client.get("/")
         assert resp.status_code == 200
 
-    def test_serve_index_injects_api_key_meta(self, client):
+    def test_serve_index_has_no_api_key(self, client):
         html_with_head = "<html><head></head><body></body></html>"
         with patch("builtins.open", create=True) as mock_open:
             mock_open.return_value.__enter__ = lambda s: s
@@ -749,6 +755,8 @@ class TestServeHtml:
             mock_open.return_value.read = MagicMock(return_value=html_with_head)
             resp = client.get("/")
         assert resp.status_code == 200
+        assert "test_api_key_coverage" not in resp.text
+        assert 'name="api-key"' not in resp.text
 
     def test_serve_settings_returns_html(self, client):
         with patch("builtins.open", create=True) as mock_open:
@@ -758,7 +766,7 @@ class TestServeHtml:
             resp = client.get("/settings.html")
         assert resp.status_code == 200
 
-    def test_serve_settings_injects_api_key_meta(self, client):
+    def test_serve_settings_has_no_api_key(self, client):
         html_with_head = "<html><head></head><body></body></html>"
         with patch("builtins.open", create=True) as mock_open:
             mock_open.return_value.__enter__ = lambda s: s
@@ -766,6 +774,8 @@ class TestServeHtml:
             mock_open.return_value.read = MagicMock(return_value=html_with_head)
             resp = client.get("/settings.html")
         assert resp.status_code == 200
+        assert "test_api_key_coverage" not in resp.text
+        assert 'name="api-key"' not in resp.text
 
     def test_security_headers_present(self, client):
         with patch("builtins.open", create=True) as mock_open:
@@ -775,6 +785,111 @@ class TestServeHtml:
             resp = client.get("/")
         assert resp.headers.get("X-Content-Type-Options") == "nosniff"
         assert resp.headers.get("X-Frame-Options") == "DENY"
+
+
+class TestDashboardLogin:
+    """Login page, session cookie and access rules (S1)."""
+
+    PASSWORD = "correct horse battery"
+
+    @pytest.fixture(autouse=True)
+    def _password(self, monitor):
+        stored = monitor.hash_dashboard_password(self.PASSWORD)
+        with patch.dict(monitor.CONFIG, {"dashboard_password_hash": stored}):
+            monitor.login_attempt_store.clear()
+            monitor._sessions.clear()
+            yield
+        monitor.login_attempt_store.clear()
+
+    @pytest.fixture
+    def anon(self, client):
+        client.cookies.clear()
+        yield client
+        client.cookies.clear()
+
+    def test_password_hash_roundtrip(self, monitor):
+        stored = monitor.hash_dashboard_password("s3cret-pass")
+        assert stored.startswith("scrypt:")
+        assert "$" not in stored
+        assert monitor.verify_dashboard_password("s3cret-pass", stored)
+        assert not monitor.verify_dashboard_password("wrong", stored)
+        assert not monitor.verify_dashboard_password("x", "garbage")
+
+    def test_dashboard_redirects_to_login(self, anon):
+        resp = anon.get("/", follow_redirects=False)
+        assert resp.status_code == 303
+        assert resp.headers["location"] == "/login"
+
+    def test_api_without_credentials_is_401(self, anon):
+        assert anon.get("/api/status").status_code == 401
+
+    def test_api_docs_need_login(self, anon):
+        resp = anon.get("/api/openapi.json", follow_redirects=False)
+        assert resp.status_code == 303
+
+    def test_api_docs_with_key(self, anon, auth):
+        assert anon.get("/api/openapi.json", headers=auth).status_code == 200
+
+    def test_wrong_password(self, anon):
+        resp = anon.post("/api/auth/login", json={"password": "nope"})
+        assert resp.status_code == 401
+        assert anon.cookies.get("sentinel_session") is None
+
+    def test_login_sets_httponly_strict_cookie(self, anon):
+        resp = anon.post("/api/auth/login", json={"password": self.PASSWORD})
+        assert resp.status_code == 200
+        cookie = resp.headers["set-cookie"].lower()
+        assert "httponly" in cookie
+        assert "samesite=strict" in cookie
+        assert anon.get("/api/version").status_code == 200
+
+    def test_logout_ends_session(self, anon):
+        anon.post("/api/auth/login", json={"password": self.PASSWORD})
+        token = anon.cookies.get("sentinel_session")
+        assert anon.post("/api/auth/logout").status_code == 200
+        anon.cookies.set("sentinel_session", token)
+        assert anon.get("/api/version").status_code == 401
+
+    def test_login_rate_limited(self, anon):
+        for _ in range(5):
+            anon.post("/api/auth/login", json={"password": "nope"})
+        resp = anon.post("/api/auth/login", json={"password": self.PASSWORD})
+        assert resp.status_code == 429
+
+    def test_cross_origin_write_with_session_refused(self, anon, monitor):
+        anon.cookies.set(monitor.SESSION_COOKIE, monitor.create_session())
+        resp = anon.delete(
+            "/api/notifications/snooze", headers={"Origin": "http://evil.example"}
+        )
+        assert resp.status_code == 403
+
+    def test_login_without_configured_password(self, anon, monitor):
+        with patch.dict(monitor.CONFIG, {"dashboard_password_hash": ""}):
+            resp = anon.post("/api/auth/login", json={"password": "anything"})
+        assert resp.status_code == 503
+        assert "--set-password" in resp.json()["details"]
+
+    def test_auth_status(self, anon):
+        data = anon.get("/api/auth/status").json()
+        assert data == {"authenticated": False, "password_set": True}
+
+    def test_expired_session_rejected(self, monitor):
+        token = monitor.create_session()
+        monitor._sessions[monitor._session_key(token)] = 0
+        assert not monitor.session_valid(token)
+
+    def test_set_password_cli_writes_hash(self, monitor, tmp_path):
+        env = tmp_path / ".env"
+        env.write_text("API_KEY=abc\nDASHBOARD_PASSWORD_HASH=old\n")
+        answers = ["new-password-1", "new-password-1"]
+        with patch("getpass.getpass", side_effect=answers):
+            assert monitor.set_dashboard_password_cli(str(env)) == 0
+        lines = env.read_text().splitlines()
+        assert lines[0] == "API_KEY=abc"
+        hashes = [x for x in lines if x.startswith("DASHBOARD_PASSWORD_HASH=")]
+        assert len(hashes) == 1
+        stored = hashes[0].split("=", 1)[1]
+        assert monitor.verify_dashboard_password("new-password-1", stored)
 
 
 class TestVersionEndpoint:
@@ -791,16 +906,12 @@ class TestVersionEndpoint:
 class TestClientConfigEndpoint:
     """GET /api/client-config"""
 
-    def test_returns_api_key_and_version(self, client, auth):
+    def test_returns_version_without_secrets(self, client, auth):
         resp = client.get("/api/client-config", headers=auth)
         assert resp.status_code == 200
         data = resp.json()
-        assert "api_key" in data
         assert "version" in data
-
-    def test_api_key_matches(self, client, auth, api_key):
-        resp = client.get("/api/client-config", headers=auth)
-        assert resp.json()["api_key"] == api_key
+        assert "api_key" not in data
 
 
 class TestDebugOverrideStatusEndpoint:

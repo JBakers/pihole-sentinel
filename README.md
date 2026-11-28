@@ -8,7 +8,7 @@
 
 _Automatic failover • Real-time monitoring • Seamless DNS/DHCP redundancy_
 
-**Current development version:** `0.27.3`
+**Current development version:** `0.28.0`
 
 [![Version](https://img.shields.io/github/v/release/JBakers/pihole-sentinel?include_prereleases&label=version&color=blue)](https://github.com/JBakers/pihole-sentinel/releases)
 [![License](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
@@ -189,6 +189,13 @@ The script will guide you through:
 http://<monitor-ip>:8080
 ```
 
+Log in with the dashboard password you chose during setup. To change it later:
+
+```bash
+sudo /opt/pihole-monitor/venv/bin/python /opt/pihole-monitor/monitor.py --set-password
+sudo systemctl restart pihole-monitor
+```
+
 That's it! Your Pi-hole infrastructure now has automatic failover.
 
 ### What Gets Installed
@@ -361,7 +368,7 @@ sudo python3 install.py
 
 The installer asks for SSH and Pi-hole web passwords again, but keeps:
 
-- the dashboard API key (open dashboard tabs keep working)
+- the dashboard password (you can choose to change it) and the API key
 - notification settings and the event/history database
 - your choices in `/etc/pihole-sentinel/sync.conf`
   (in DNS-only mode, DHCP lease and DHCP config sync are always turned off)
@@ -522,7 +529,14 @@ tail -f /var/log/keepalived-notify.log
 
 ## Security Considerations
 
-- **API Keys** - Monitor dashboard protected by API key
+- **Dashboard Login** - Password login (scrypt hash, HttpOnly `SameSite=Strict`
+  session cookie, 5 attempts per 5 minutes). Scripts and `pisen` use the API key
+- **Restricted Monitor Key** - The monitor gets its own SSH key. Each Pi-hole only
+  accepts it from the monitor's IP and only for one command
+  (`/usr/local/bin/sentinel-monitor-cmd set-dhcp true|false`). The installer's
+  own key, which has full access, never leaves the installer machine
+- **Node-to-Node Sync Keys** - Accepted only from the other node's IP, without
+  port, agent or X11 forwarding
 - **Pi-hole Passwords** - Stored in `.env` files (chmod 600)
 - **SSH Keys** - Ed25519 keys generated automatically
 - **VRRP Auth** - Keepalived uses password authentication

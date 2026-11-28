@@ -883,6 +883,112 @@ class SetupConfig:
         else:
             print(f"{Colors.YELLOW}✓ Built-in sync disabled — using your own sync solution{Colors.END}")
 
+    MONITOR_KEY_COMMENT = "pihole-sentinel-monitor"
+    MONITOR_COMMAND = "/usr/local/bin/sentinel-monitor-cmd"
+    _PUBKEY_RE = re.compile(
+        r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) ([A-Za-z0-9+/]+=*)(?: ([A-Za-z0-9@._+-]{0,64}))?$"
+    )
+    _SSH_USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+
+    def monitor_key_path(self):
+        """Path of the monitor's dedicated SSH key on the installer machine."""
+        return os.path.expanduser("~/.ssh/id_pihole_sentinel_monitor")
+
+    def ensure_monitor_key(self):
+        """Create the monitor's dedicated SSH key if needed and return its path.
+
+        The monitor service only needs to switch DHCP_ENABLED on the nodes, so
+        it gets its own key that every node restricts to that single command
+        (see install_monitor_key_on_node). Returns None on failure.
+        """
+        key_path = self.monitor_key_path()
+        if os.path.exists(key_path) and os.path.exists(f"{key_path}.pub"):
+            return key_path
+        try:
+            os.makedirs(os.path.dirname(key_path), mode=0o700, exist_ok=True)
+            subprocess.run(
+                [
+                    "ssh-keygen",
+                    "-t",
+                    "ed25519",
+                    "-f",
+                    key_path,
+                    "-N",
+                    "",
+                    "-C",
+                    self.MONITOR_KEY_COMMENT,
+                    "-q",
+                ],
+                check=True,
+                capture_output=True,
+            )
+            return key_path
+        except (OSError, subprocess.CalledProcessError) as e:
+            print(f"{Colors.RED}✗ Failed to generate the monitor SSH key: {e}{Colors.END}")
+            return None
+
+    def monitor_source_ip(self):
+        """IP address the monitor connects from (for authorized_keys from=)."""
+        if self.config.get("separate_monitor") and self.config.get("monitor_ip"):
+            return self.config["monitor_ip"]
+        return self.config.get("primary_ip")
+
+    @classmethod
+    def authorized_keys_install_cmd(cls, pub_key, options=""):
+        """Shell command that installs pub_key in ~/.ssh/authorized_keys once.
+
+        Any existing line with the same key (restricted or not) is replaced, so
+        re-running the installer upgrades an old unrestricted entry instead of
+        adding a duplicate. Raises ValueError for anything that is not a plain
+        OpenSSH public key, because the key ends up inside a shell command.
+        """
+        match = cls._PUBKEY_RE.match(pub_key.strip())
+        if not match:
+            raise ValueError("Not a valid OpenSSH public key")
+        if "'" in options or "\n" in options:
+            raise ValueError("Invalid authorized_keys options")
+        key_type, key_body, comment = match.group(1), match.group(2), match.group(3) or ""
+        line = " ".join(part for part in (options, key_type, key_body, comment) if part)
+        return (
+            "umask 077 && mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && "
+            "tmp=$(mktemp ~/.ssh/authorized_keys.XXXXXX) && "
+            f"{{ grep -vF -- '{key_body}' ~/.ssh/authorized_keys || true; }} > \"$tmp\" && "
+            f"printf '%s\\n' '{line}' >> \"$tmp\" && "
+            'chmod 600 "$tmp" && mv -f "$tmp" ~/.ssh/authorized_keys'
+        )
+
+    def install_monitor_key_on_node(self, host, user, port, password=None):
+        """Allow the monitor's key on a node for the DHCP push command only."""
+        key_path = self.ensure_monitor_key()
+        source_ip = self.monitor_source_ip()
+        if not key_path or not source_ip or not self.validate_ip(source_ip):
+            raise RuntimeError("Monitor SSH key or monitor IP unavailable")
+        if not self._SSH_USER_RE.match(str(user)):
+            raise RuntimeError(f"Unsupported SSH user name: {user!r}")
+        with open(f"{key_path}.pub", "r") as f:
+            pub_key = f.read().strip()
+        options = f'restrict,from="{source_ip}",command="{self.MONITOR_COMMAND}"'
+        self.remote_exec(host, user, port, self.authorized_keys_install_cmd(pub_key, options), password)
+
+        if user != "root":
+            # Non-root SSH user: allow exactly the two DHCP actions through sudo
+            rule = (
+                f"{user} ALL=(root) NOPASSWD: {self.MONITOR_COMMAND} set-dhcp true, "
+                f"{self.MONITOR_COMMAND} set-dhcp false"
+            )
+            S = self._s(user)
+            self.remote_exec(
+                host,
+                user,
+                port,
+                "tmp=$(mktemp) && "
+                f"printf '%s\\n' '{rule}' > \"$tmp\" && "
+                f'{S}visudo -cf "$tmp" >/dev/null && '
+                f'{S}install -o root -g root -m 440 "$tmp" /etc/sudoers.d/pihole-sentinel-monitor; '
+                'rc=$?; rm -f "$tmp"; exit $rc',
+                password,
+            )
+
     def setup_ssh_keys(self):
         """Generate SSH key and distribute to all servers."""
         print(f"\n{Colors.CYAN}{Colors.BOLD}=== SSH Key Setup ==={Colors.END}")
@@ -952,7 +1058,7 @@ class SetupConfig:
                 "-o",
                 "ConnectTimeout=10",
                 f"{user}@{host}",
-                f"mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys << 'SENTINEL_EOF'\n{pub_key}\nSENTINEL_EOF\nchmod 600 ~/.ssh/authorized_keys",
+                self.authorized_keys_install_cmd(pub_key),
             ]
 
             env = os.environ.copy()
@@ -1052,15 +1158,15 @@ class SetupConfig:
                     print(f"{Colors.RED}✗ (failed to read key){Colors.END}")
                     return False
                 pub_key = result.stdout.strip()
-                # Add to destination authorized_keys (idempotent — skip if already present)
+                # Add to destination authorized_keys: replaces an older entry of
+                # the same key, only valid from the source node's IP, without
+                # port/agent/X11 forwarding (the sync needs a shell and rsync).
+                options = f'from="{src}",no-port-forwarding,no-agent-forwarding,no-X11-forwarding'
                 self.remote_exec(
                     dst,
                     dst_u,
                     dst_p,
-                    f"mkdir -p /root/.ssh && chmod 700 /root/.ssh && "
-                    f'grep -qF "{pub_key}" /root/.ssh/authorized_keys 2>/dev/null || '
-                    f"cat >> /root/.ssh/authorized_keys << 'SENTINEL_CROSS_EOF'\n{pub_key}\nSENTINEL_CROSS_EOF\n"
-                    f"chmod 600 /root/.ssh/authorized_keys",
+                    "HOME=/root; " + self.authorized_keys_install_cmd(pub_key, options),
                 )
                 # Accept host key on source so first sync doesn't hang on prompt
                 self.remote_exec(
@@ -1558,12 +1664,13 @@ DHCP_ENABLED={'true' if self.config.get('dhcp_enabled', False) else 'false'}
 
     _API_KEY_PATTERN = re.compile(r"^[A-Za-z0-9_\-]{20,128}$")
 
-    def _read_existing_api_key(self):
-        """Return API_KEY from an existing /opt/pihole-monitor/.env, or None.
+    _PASSWORD_HASH_PATTERN = re.compile(r"^scrypt:\d{1,8}:\d{1,3}:\d{1,3}:[A-Za-z0-9_-]{8,64}:[A-Za-z0-9_-]{16,128}$")
 
-        The value is never printed or logged. Only URL-safe tokens are
-        accepted, so a malformed or tampered value is ignored and a fresh
-        key is generated instead.
+    def _read_existing_monitor_value(self, key, pattern):
+        """Return KEY from an existing /opt/pihole-monitor/.env, or None.
+
+        The value is never printed or logged, and is only returned when it
+        matches `pattern`, so a malformed or tampered value is ignored.
         """
         env_path = "/opt/pihole-monitor/.env"
         content = ""
@@ -1573,7 +1680,7 @@ DHCP_ENABLED={'true' if self.config.get('dhcp_enabled', False) else 'false'}
                 self.config["monitor_ip"],
                 user,
                 self.config.get("monitor_ssh_port", "22"),
-                f"{self._s(user)}grep -m1 -- '^API_KEY=' {env_path}",
+                f"{self._s(user)}grep -m1 -- '^{key}=' {env_path}",
             )
         else:
             try:
@@ -1586,11 +1693,57 @@ DHCP_ENABLED={'true' if self.config.get('dhcp_enabled', False) else 'false'}
             return None
 
         for line in content.splitlines():
-            if line.startswith("API_KEY="):
+            if line.startswith(f"{key}="):
                 value = line.split("=", 1)[1].strip().strip("'\"")
-                if self._API_KEY_PATTERN.match(value):
+                if pattern.match(value):
                     return value
         return None
+
+    def _read_existing_api_key(self):
+        """Return API_KEY from an existing monitor install, or None."""
+        return self._read_existing_monitor_value("API_KEY", self._API_KEY_PATTERN)
+
+    @staticmethod
+    def hash_dashboard_password(password):
+        """scrypt hash in the format dashboard/monitor.py verifies.
+
+        Kept in sync with monitor.hash_dashboard_password (the installer cannot
+        import monitor.py: it needs the monitor's Python dependencies).
+        """
+        import base64
+        import hashlib
+
+        def b64(data):
+            return base64.urlsafe_b64encode(data).decode().rstrip("=")
+
+        n, r, p = 2**14, 8, 1
+        salt = secrets.token_bytes(16)
+        digest = hashlib.scrypt(password.encode(), salt=salt, n=n, r=r, p=p, dklen=32)
+        return f"scrypt:{n}:{r}:{p}:{b64(salt)}:{b64(digest)}"
+
+    def collect_dashboard_password(self):
+        """Ask for the dashboard login password (or keep the existing one)."""
+        print(f"\n{Colors.CYAN}{Colors.BOLD}═══ Dashboard Login ═══{Colors.END}")
+        existing = self._read_existing_monitor_value("DASHBOARD_PASSWORD_HASH", self._PASSWORD_HASH_PATTERN)
+        if existing:
+            keep = input("Keep the current dashboard password? (Y/n): ").strip().lower()
+            if keep != "n":
+                self.config["dashboard_password_hash"] = existing
+                print(f"{Colors.GREEN}✓ Keeping the current dashboard password{Colors.END}")
+                return
+        print("The dashboard asks for this password. Use at least 8 characters.")
+        while True:
+            password = getpass(f"{Colors.BOLD}Dashboard password:{Colors.END} ")
+            if len(password) < 8:
+                print(f"{Colors.RED}Too short: use at least 8 characters.{Colors.END}")
+                continue
+            if getpass(f"{Colors.BOLD}Repeat password:{Colors.END} ") != password:
+                print(f"{Colors.RED}Passwords do not match, try again.{Colors.END}")
+                continue
+            break
+        self.config["dashboard_password_hash"] = self.hash_dashboard_password(password)
+        password = None
+        print(f"{Colors.GREEN}✓ Dashboard password set{Colors.END}")
 
     def generate_configs(self):
         """Generate configuration files."""
@@ -1669,7 +1822,10 @@ CHECK_INTERVAL=10
 DB_PATH=/opt/pihole-monitor/monitor.db
 
 # API Security
+# API_KEY: for scripts and the pisen CLI (X-API-Key header)
 API_KEY={api_key}
+# Dashboard login (scrypt hash; change with: monitor.py --set-password)
+DASHBOARD_PASSWORD_HASH={self.config.get('dashboard_password_hash', '')}
 
 # DHCP handling: auto (detect DHCP on the Pi-holes) or disabled (DNS-only HA)
 DHCP_MODE={'auto' if self.config.get('dhcp_enabled', False) else 'disabled'}
@@ -1758,6 +1914,10 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
                 check=True,
             )
             subprocess.run(
+                ["sudo", "cp", "dashboard/login.html", "/opt/pihole-monitor/"],
+                check=True,
+            )
+            subprocess.run(
                 ["sudo", "cp", "VERSION", "/opt/pihole-monitor/VERSION"],
                 check=True,
             )
@@ -1780,32 +1940,6 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
                 check=True,
             )
 
-            # Inject API key into HTML files
-            print("Configuring API authentication...")
-            api_key = self.config.get("api_key")
-            if api_key:
-                subprocess.run(
-                    [
-                        "sudo",
-                        "sed",
-                        "-i",
-                        f"s/YOUR_API_KEY_HERE/{api_key}/g",
-                        "/opt/pihole-monitor/index.html",
-                    ],
-                    check=True,
-                )
-                subprocess.run(
-                    [
-                        "sudo",
-                        "sed",
-                        "-i",
-                        f"s/YOUR_API_KEY_HERE/{api_key}/g",
-                        "/opt/pihole-monitor/settings.html",
-                    ],
-                    check=True,
-                )
-                print(f"  → API key configured successfully")
-
             # Set correct ownership and permissions
             print("Setting permissions...")
 
@@ -1822,7 +1956,7 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
             subprocess.run(["sudo", "chmod", "755", "/opt/pihole-monitor"], check=True)
 
             # Application files: 644 pihole-monitor:pihole-monitor
-            for file in ["monitor.py", "index.html", "settings.html"]:
+            for file in ["monitor.py", "index.html", "settings.html", "login.html"]:
                 subprocess.run(
                     [
                         "sudo",
@@ -1859,9 +1993,10 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
             )
             subprocess.run(["sudo", "chmod", "-R", "755", "/opt/pihole-monitor/venv"], check=True)
 
-            # Deploy SSH key for DHCP failover auto-push
-            ssh_key_src = os.path.expanduser("~/.ssh/id_pihole_sentinel")
-            if os.path.exists(ssh_key_src):
+            # Deploy the monitor's own restricted SSH key for the DHCP push.
+            # Never the installer key: that one has full root on every node.
+            ssh_key_src = self.ensure_monitor_key()
+            if ssh_key_src:
                 print("Setting up SSH key for monitor service...")
                 subprocess.run(["sudo", "mkdir", "-p", "/opt/pihole-monitor/.ssh"], check=True)
                 subprocess.run(
@@ -1994,6 +2129,7 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
                     "dashboard/settings.html",
                     f"{staging_dir}/settings.html",
                 ),
+                ("dashboard/login.html", f"{staging_dir}/login.html"),
                 (
                     "generated_configs/monitor.env",
                     f"{staging_dir}/monitor.env",
@@ -2071,6 +2207,7 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
                 f"{S}cp {staging_dir}/monitor.py /opt/pihole-monitor/",
                 f"{S}cp {staging_dir}/index.html /opt/pihole-monitor/",
                 f"{S}cp {staging_dir}/settings.html /opt/pihole-monitor/",
+                f"{S}cp {staging_dir}/login.html /opt/pihole-monitor/",
                 f"{S}cp {staging_dir}/monitor.env /opt/pihole-monitor/.env",
                 f"{S}cp {staging_dir}/pihole-monitor.service /etc/systemd/system/",
                 f"{S}cp {staging_dir}/VERSION /opt/VERSION",
@@ -2081,32 +2218,10 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
             for cmd in commands:
                 self.remote_exec(host, user, port, cmd, password)
 
-            # Inject API key into HTML files
-            print("├─ Configuring API authentication...")
-            api_key = self.config.get("api_key")
-            if api_key:
-                # Escape API key for safe use in sed (prevents injection if key contains special chars)
-                escaped_key = self.escape_for_sed(api_key)
-                # Use # as delimiter to avoid issues with / in the key
-                self.remote_exec(
-                    host,
-                    user,
-                    port,
-                    f"{S}sed -i 's#YOUR_API_KEY_HERE#{escaped_key}#g' /opt/pihole-monitor/index.html",
-                    password,
-                )
-                self.remote_exec(
-                    host,
-                    user,
-                    port,
-                    f"{S}sed -i 's#YOUR_API_KEY_HERE#{escaped_key}#g' /opt/pihole-monitor/settings.html",
-                    password,
-                )
-                print("│  → API key configured successfully")
-
-            # Deploy SSH key for DHCP failover auto-push
-            ssh_key_src = os.path.expanduser("~/.ssh/id_pihole_sentinel")
-            if os.path.exists(ssh_key_src):
+            # Deploy the monitor's own restricted SSH key for the DHCP push.
+            # Never the installer key: that one has full root on every node.
+            ssh_key_src = self.ensure_monitor_key()
+            if ssh_key_src:
                 print("├─ Setting up SSH key for monitor service...")
                 self.remote_copy(
                     ssh_key_src,
@@ -2397,6 +2512,10 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
                     "keepalived/scripts/keepalived_notify.sh",
                     f"{staging_dir}/keepalived_notify.sh",
                 ),
+                (
+                    "keepalived/scripts/sentinel-monitor-cmd.sh",
+                    f"{staging_dir}/sentinel-monitor-cmd",
+                ),
                 ("bin/pisen", f"{staging_dir}/pisen"),
             ]
 
@@ -2437,10 +2556,9 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
                 f"{S}chown root:root /etc/keepalived/.env",
                 f"{S}chmod 600 /etc/keepalived/.env",
                 # Copy and fix line endings for scripts
-                "for script in check_pihole_service.sh check_dhcp_service.sh dhcp_control.sh keepalived_notify.sh; do "
-                + f"cp {staging_dir}/$script /tmp/$script && "
-                + "sed -i 's/\\r$//' /tmp/$script && "
-                + f"{S}mv /tmp/$script /usr/local/bin/$script && "
+                "for script in check_pihole_service.sh check_dhcp_service.sh dhcp_control.sh keepalived_notify.sh sentinel-monitor-cmd; do "
+                + f"sed -i 's/\\r$//' {staging_dir}/$script && "
+                + f"{S}cp {staging_dir}/$script /usr/local/bin/$script && "
                 + f"{S}chown root:root /usr/local/bin/$script && "
                 + f"{S}chmod 755 /usr/local/bin/$script; done",
                 # Install pisen CLI tool
@@ -2453,6 +2571,10 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
 
             for cmd in commands:
                 self.remote_exec(host, user, port, cmd, password)
+
+            # Let the monitor's restricted key in (DHCP push only, from the monitor IP)
+            print("├─ Authorizing the monitor's restricted SSH key...")
+            self.install_monitor_key_on_node(host, user, port, password)
 
             # Validate config before starting — surfacing errors early
             print("├─ Validating keepalived configuration...")
@@ -3067,6 +3189,10 @@ WantedBy=timers.target
                 "rm -f /usr/local/bin/check_dhcp_service.sh",
                 "rm -f /usr/local/bin/dhcp_control.sh",
                 "rm -f /usr/local/bin/keepalived_notify.sh",
+                "rm -f /usr/local/bin/sentinel-monitor-cmd",
+                "rm -f /etc/sudoers.d/pihole-sentinel-monitor",
+                # Drop the monitor's restricted key from authorized_keys
+                f"sed -i '/ {self.MONITOR_KEY_COMMENT}$/d' ~/.ssh/authorized_keys 2>/dev/null || true",
                 "rm -f /var/log/keepalived-notify.log",
             ]
             ok = all(_exec_quiet(host, user, port, c) for c in cmds)
@@ -3163,6 +3289,7 @@ class Uninstaller:
             self.run_cmd(["rm", "-f", "/opt/pihole-monitor/monitor.py"])
             self.run_cmd(["rm", "-f", "/opt/pihole-monitor/index.html"])
             self.run_cmd(["rm", "-f", "/opt/pihole-monitor/settings.html"])
+            self.run_cmd(["rm", "-f", "/opt/pihole-monitor/login.html"])
         else:
             self.run_cmd(["rm", "-rf", "/opt/pihole-monitor"])
             self.run_cmd(["rm", "-rf", "/etc/pihole-sentinel"])
@@ -3209,6 +3336,8 @@ class Uninstaller:
             "/usr/local/bin/dhcp_control.sh",
             "/usr/local/bin/keepalived_notify.sh",
             "/usr/local/bin/notify.sh",
+            "/usr/local/bin/sentinel-monitor-cmd",
+            "/etc/sudoers.d/pihole-sentinel-monitor",
         ]
         for script in scripts:
             self.run_cmd(["rm", "-f", script])
@@ -3251,6 +3380,7 @@ else
     rm -f /opt/pihole-monitor/monitor.py
     rm -f /opt/pihole-monitor/index.html
     rm -f /opt/pihole-monitor/settings.html
+    rm -f /opt/pihole-monitor/login.html
     mv /etc/keepalived/keepalived.conf /etc/keepalived/keepalived.conf.backup_$(date +%Y%m%d_%H%M%S) 2>/dev/null || true
 fi
 
@@ -3891,6 +4021,7 @@ def main():
         # Collect Pi-hole passwords (needed for monitoring)
         print(f"\n{Colors.CYAN}{Colors.BOLD}═══ Pi-hole Web Interface Passwords ═══{Colors.END}")
         setup.collect_pihole_passwords()
+        setup.collect_dashboard_password()
 
         # Pre-flight: validate all credentials before touching any server
         setup.preflight_checks()

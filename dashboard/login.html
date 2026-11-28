@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex">
+    <title>Log in - Pi-hole Sentinel</title>
+    <link rel="icon"
+        href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='45' fill='%23667eea'/></svg>">
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 16px;
+            color: #1e293b;
+        }
+
+        body.dark-mode {
+            background: #0f172a;
+            color: #e2e8f0;
+        }
+
+        .card {
+            width: 100%;
+            max-width: 380px;
+            background: #fff;
+            border-radius: 16px;
+            padding: 32px 28px;
+            box-shadow: 0 20px 40px rgba(0, 0, 0, 0.2);
+        }
+
+        body.dark-mode .card {
+            background: #1e293b;
+        }
+
+        h1 {
+            font-size: 1.4rem;
+            margin-bottom: 4px;
+        }
+
+        .subtitle {
+            font-size: 0.9rem;
+            color: #64748b;
+            margin-bottom: 24px;
+        }
+
+        label {
+            display: block;
+            font-weight: 600;
+            font-size: 0.9rem;
+            margin-bottom: 6px;
+        }
+
+        input[type="password"] {
+            width: 100%;
+            padding: 12px;
+            font-size: 1rem;
+            border: 1px solid #cbd5e1;
+            border-radius: 8px;
+            background: transparent;
+            color: inherit;
+        }
+
+        input[type="password"]:focus {
+            outline: 2px solid #667eea;
+            border-color: #667eea;
+        }
+
+        button {
+            width: 100%;
+            margin-top: 16px;
+            padding: 12px;
+            font-size: 1rem;
+            font-weight: 600;
+            color: #fff;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+        }
+
+        button:disabled {
+            opacity: 0.6;
+            cursor: wait;
+        }
+
+        .message {
+            margin-top: 16px;
+            font-size: 0.9rem;
+            line-height: 1.4;
+            min-height: 1.4em;
+            color: #dc2626;
+            overflow-wrap: anywhere;
+        }
+
+        code {
+            font-size: 0.8rem;
+            background: rgba(100, 116, 139, 0.15);
+            padding: 2px 4px;
+            border-radius: 4px;
+        }
+    </style>
+</head>
+
+<body>
+    <main class="card">
+        <h1>Pi-hole Sentinel</h1>
+        <p class="subtitle">Log in to open the dashboard.</p>
+        <form id="login-form">
+            <label for="password">Dashboard password</label>
+            <input type="password" id="password" name="password" autocomplete="current-password" required autofocus>
+            <button type="submit" id="login-button">Log in</button>
+            <p class="message" id="message" role="alert"></p>
+        </form>
+    </main>
+
+    <script>
+        if (localStorage.getItem('darkMode') === 'enabled') {
+            document.body.classList.add('dark-mode');
+        }
+
+        const form = document.getElementById('login-form');
+        const button = document.getElementById('login-button');
+        const message = document.getElementById('message');
+
+        function showMessage(text) {
+            message.textContent = text;
+        }
+
+        async function checkPasswordSet() {
+            try {
+                const response = await fetch('/api/auth/status');
+                const data = await response.json();
+                if (data.authenticated) {
+                    window.location.href = '/';
+                } else if (!data.password_set) {
+                    message.textContent = '';
+                    message.append('No dashboard password is set yet. On the monitor server run: ');
+                    const code = document.createElement('code');
+                    code.textContent = 'sudo /opt/pihole-monitor/venv/bin/python /opt/pihole-monitor/monitor.py --set-password';
+                    message.append(code, ' and then restart the monitor.');
+                }
+            } catch (e) {
+                showMessage('The monitor is not reachable.');
+            }
+        }
+
+        form.addEventListener('submit', async (event) => {
+            event.preventDefault();
+            button.disabled = true;
+            showMessage('');
+            try {
+                const response = await fetch('/api/auth/login', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ password: document.getElementById('password').value })
+                });
+                if (response.ok) {
+                    window.location.href = '/';
+                    return;
+                }
+                const data = await response.json().catch(() => ({}));
+                showMessage(String(data.details || data.detail || `Login failed (HTTP ${response.status})`));
+            } catch (e) {
+                showMessage('The monitor is not reachable.');
+            } finally {
+                button.disabled = false;
+            }
+        });
+
+        checkPasswordSet();
+    </script>
+</body>
+
+</html>
