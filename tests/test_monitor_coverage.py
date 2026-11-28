@@ -393,42 +393,6 @@ class TestExceptionClasses:
         exc = monitor.PiholeSentinelException("Test", details={"key": "val"})
         assert exc.details == {"key": "val"}
 
-    def test_configuration_error_status_400(self, monitor):
-        exc = monitor.ConfigurationError("Invalid config")
-        assert exc.status_code == 400
-        assert "Invalid config" in exc.message
-
-    def test_authentication_error_status_403(self, monitor):
-        exc = monitor.AuthenticationError()
-        assert exc.status_code == 403
-        assert "API key" in exc.message
-
-    def test_authentication_error_custom_message(self, monitor):
-        exc = monitor.AuthenticationError("Custom auth error")
-        assert "Custom auth error" in exc.message
-
-    def test_rate_limit_error_status_429(self, monitor):
-        exc = monitor.RateLimitError()
-        assert exc.status_code == 429
-
-    def test_notification_error_includes_service(self, monitor):
-        exc = monitor.NotificationError("Connection failed", service="telegram")
-        assert exc.details["service"] == "telegram"
-        assert "telegram" in exc.message
-        assert exc.status_code == 500
-
-    def test_database_error_status_500(self, monitor):
-        exc = monitor.DatabaseError("Query failed")
-        assert exc.status_code == 500
-        assert "Database error" in exc.message
-
-    def test_exception_hierarchy(self, monitor):
-        assert issubclass(monitor.ConfigurationError, monitor.PiholeSentinelException)
-        assert issubclass(monitor.AuthenticationError, monitor.PiholeSentinelException)
-        assert issubclass(monitor.RateLimitError, monitor.PiholeSentinelException)
-        assert issubclass(monitor.NotificationError, monitor.PiholeSentinelException)
-        assert issubclass(monitor.DatabaseError, monitor.PiholeSentinelException)
-
 
 # ============================================================================
 # Exception handlers
@@ -1071,6 +1035,25 @@ class TestNotificationSettingsPost:
         )
         assert resp.status_code == 200
         assert resp.json().get("status") == "success"
+
+    def test_writes_secrets_to_one_file_only(self, client, auth, monitor, tmp_dir):
+        """Settings go to the JSON file only, not to a second bash copy (0.29.0)."""
+        monitor.CONFIG["notify_config_path"] = str(tmp_dir / "notify_single.json")
+        written = []
+        real_open_secure = monitor._open_secure
+
+        def recording_open_secure(path):
+            written.append(path)
+            return real_open_secure(path)
+
+        with patch.object(monitor, "_open_secure", side_effect=recording_open_secure):
+            resp = client.post(
+                "/api/notifications/settings",
+                json={"telegram": {"enabled": True, "bot_token": "123:abc", "chat_id": "1"}},
+                headers=auth,
+            )
+        assert resp.status_code == 200
+        assert written == [str(tmp_dir / "notify_single.json")]
 
     def test_rejects_private_ip_discord_webhook(self, client, auth, monitor, tmp_dir):
         monitor.CONFIG["notify_config_path"] = str(tmp_dir / "notify_ssrf_test.json")

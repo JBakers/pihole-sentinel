@@ -399,50 +399,12 @@ class EventsResponse(BaseModel):
     )
 
 
-class NotificationSettingsRequest(BaseModel):
-    """Notification settings update request"""
-
-    enabled: bool = Field(True, description="Enable or disable notifications")
-    events: Dict[str, bool] = Field(
-        default_factory=dict, description="Which event types to notify on"
-    )
-    telegram: Optional[Dict] = Field(None, description="Telegram bot configuration")
-    discord: Optional[Dict] = Field(None, description="Discord webhook configuration")
-    pushover: Optional[Dict] = Field(None, description="Pushover service configuration")
-    ntfy: Optional[Dict] = Field(None, description="Ntfy service configuration")
-    webhook: Optional[Dict] = Field(None, description="Custom webhook configuration")
-    templates: Optional[Dict[str, str]] = Field(
-        None, description="Custom message templates per event"
-    )
-    repeat: Optional[Dict] = Field(
-        None, description="Reminder/repeat notification settings"
-    )
-    snooze: Optional[Dict] = Field(None, description="Snooze settings")
-
-
-class NotificationTestRequest(BaseModel):
-    """Request to send a test notification"""
-
-    service: str = Field(
-        ..., description="Service to test (telegram, discord, pushover, ntfy, webhook)"
-    )
-    event_type: str = Field(
-        default="test", description="Event type for template selection"
-    )
-
-
 class NotificationTestResponse(BaseModel):
     """Response from test notification request"""
 
     success: bool = Field(..., description="Whether notification was sent")
     message: str = Field(..., description="Status message")
     service: str = Field(..., description="Service that was tested")
-
-
-class SnoozeRequest(BaseModel):
-    """Request to snooze notifications"""
-
-    minutes: int = Field(..., description="Duration to snooze in minutes (1-480)")
 
 
 class SnoozeResponse(BaseModel):
@@ -455,14 +417,6 @@ class SnoozeResponse(BaseModel):
     remaining_seconds: Optional[int] = Field(
         None, description="Seconds remaining in snooze"
     )
-
-
-class ErrorResponse(BaseModel):
-    """Standard error response"""
-
-    error: str = Field(..., description="Error message")
-    detail: Optional[str] = Field(None, description="Additional error details")
-    status_code: int = Field(..., description="HTTP status code")
 
 
 @asynccontextmanager
@@ -757,54 +711,6 @@ class PiholeSentinelException(Exception):
         self.status_code = status_code
         self.details = details or {}
         super().__init__(self.message)
-
-
-class ConfigurationError(PiholeSentinelException):
-    """Raised when configuration is invalid or missing"""
-
-    def __init__(self, message: str, details: Optional[Dict] = None):
-        super().__init__(message, status_code=400, details=details)
-
-
-class AuthenticationError(PiholeSentinelException):
-    """Raised when authentication fails"""
-
-    def __init__(
-        self,
-        message: str = "Invalid or missing API key",
-        details: Optional[Dict] = None,
-    ):
-        super().__init__(message, status_code=403, details=details)
-
-
-class RateLimitError(PiholeSentinelException):
-    """Raised when rate limit is exceeded"""
-
-    def __init__(
-        self, message: str = "Too many requests", details: Optional[Dict] = None
-    ):
-        super().__init__(message, status_code=429, details=details)
-
-
-class NotificationError(PiholeSentinelException):
-    """Raised when notification sending fails"""
-
-    def __init__(self, message: str, service: str = "", details: Optional[Dict] = None):
-        if details is None:
-            details = {}
-        details["service"] = service
-        super().__init__(
-            f"Notification failed ({service}): {message}",
-            status_code=500,
-            details=details,
-        )
-
-
-class DatabaseError(PiholeSentinelException):
-    """Raised when database operation fails"""
-
-    def __init__(self, message: str, details: Optional[Dict] = None):
-        super().__init__(f"Database error: {message}", status_code=500, details=details)
 
 
 # ============================================================================
@@ -1630,7 +1536,8 @@ async def init_db():
 
     Supports migration from old 2-node schema to new normalized schema.
     - New schema: poll_cycles + node_status (normalized, extensible)
-    - Old schema: status_history (2-node hardcoded, kept for backward compat)
+    - Old schema: status_history (2-node hardcoded). No longer written; kept
+      only as the migration source and emptied by the retention cleanup.
     """
     async with aiosqlite.connect(CONFIG["db_path"]) as db:
         # Check if we need to migrate from old schema
@@ -2822,6 +2729,8 @@ async def monitor_loop():
             notification_state["active_issues"]["fault"] = (
                 all_offline or all_pihole_down
             )
+            # Repeat notifications while a failover or fault is still active
+            await check_and_send_reminders()
 
             dhcp_leases = 0
             if current_master is not None:
@@ -2856,41 +2765,6 @@ async def monitor_loop():
                             (
                                 bool(node_state.get("dhcp"))
                                 if node_state.get("dhcp") is not None
-                                else False
-                            ),
-                        ),
-                    )
-
-                legacy_primary = node_states[0] if node_states else None
-                legacy_secondary = (
-                    node_states[1] if len(node_states) > 1 else legacy_primary
-                )
-                if legacy_primary and legacy_secondary:
-                    await db.execute(
-                        """
-                        INSERT INTO status_history (primary_state, secondary_state, primary_has_vip, secondary_has_vip, primary_online, secondary_online, primary_pihole, secondary_pihole, primary_dns, secondary_dns, dhcp_leases, primary_dhcp, secondary_dhcp)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                        (
-                            legacy_primary["state"],
-                            legacy_secondary["state"],
-                            legacy_primary["has_vip"],
-                            legacy_secondary["has_vip"],
-                            legacy_primary["online"],
-                            legacy_secondary["online"],
-                            legacy_primary["pihole"],
-                            legacy_secondary["pihole"],
-                            legacy_primary["dns"],
-                            legacy_secondary["dns"],
-                            dhcp_leases,
-                            (
-                                bool(legacy_primary.get("dhcp"))
-                                if legacy_primary.get("dhcp") is not None
-                                else False
-                            ),
-                            (
-                                bool(legacy_secondary.get("dhcp"))
-                                if legacy_secondary.get("dhcp") is not None
                                 else False
                             ),
                         ),
@@ -3533,89 +3407,9 @@ async def save_notification_settings(
             detail="Invalid ntfy server URL: only http/https to public hosts allowed",
         )
 
-    def escape_for_bash_config(value):
-        """Escape value for safe use in bash double-quoted string."""
-        if not value:
-            return ""
-        s = str(value)
-        # Reject control characters (newlines, carriage returns, etc.) to prevent
-        # bash config injection via line breaks
-        s = "".join(c for c in s if c >= " " or c == "\t")
-        # Escape backslashes first, then other special chars
-        escaped = s.replace("\\", "\\\\")
-        escaped = escaped.replace('"', '\\"')
-        escaped = escaped.replace("$", "\\$")
-        escaped = escaped.replace("`", "\\`")
-        escaped = escaped.replace("!", "\\!")
-        return escaped
-
     try:
         with _open_secure(config_path) as f:
             json.dump(merged_settings, f, indent=2)
-
-        # Also update the bash config file for keepalived scripts
-        bash_config = "/etc/pihole-sentinel/notify.conf"
-        os.makedirs(os.path.dirname(bash_config), exist_ok=True)
-
-        with _open_secure(bash_config) as f:
-            f.write("# Pi-hole Sentinel Notification Configuration\n")
-            f.write("# Auto-generated from web interface\n\n")
-
-            # Event settings
-            events = merged_settings.get("events", {})
-            f.write("# Notification Event Controls\n")
-            f.write(
-                f"NOTIFY_FAILOVER=\"{'true' if events.get('failover', True) else 'false'}\"\n"
-            )
-            f.write(
-                f"NOTIFY_RECOVERY=\"{'true' if events.get('recovery', True) else 'false'}\"\n"
-            )
-            f.write(
-                f"NOTIFY_FAULT=\"{'true' if events.get('fault', True) else 'false'}\"\n"
-            )
-            f.write(
-                f"NOTIFY_STARTUP=\"{'true' if events.get('startup', False) else 'false'}\"\n\n"
-            )
-
-            # Service credentials - escape all values for bash safety
-            if merged_settings.get("telegram", {}).get("enabled"):
-                f.write("# Telegram\n")
-                f.write(
-                    f"TELEGRAM_BOT_TOKEN=\"{escape_for_bash_config(merged_settings['telegram'].get('bot_token', ''))}\"\n"
-                )
-                f.write(
-                    f"TELEGRAM_CHAT_ID=\"{escape_for_bash_config(merged_settings['telegram'].get('chat_id', ''))}\"\n\n"
-                )
-
-            if merged_settings.get("discord", {}).get("enabled"):
-                f.write("# Discord\n")
-                f.write(
-                    f"DISCORD_WEBHOOK_URL=\"{escape_for_bash_config(merged_settings['discord'].get('webhook_url', ''))}\"\n\n"
-                )
-
-            if merged_settings.get("pushover", {}).get("enabled"):
-                f.write("# Pushover\n")
-                f.write(
-                    f"PUSHOVER_USER_KEY=\"{escape_for_bash_config(merged_settings['pushover'].get('user_key', ''))}\"\n"
-                )
-                f.write(
-                    f"PUSHOVER_APP_TOKEN=\"{escape_for_bash_config(merged_settings['pushover'].get('app_token', ''))}\"\n\n"
-                )
-
-            if merged_settings.get("ntfy", {}).get("enabled"):
-                f.write("# Ntfy\n")
-                f.write(
-                    f"NTFY_TOPIC=\"{escape_for_bash_config(merged_settings['ntfy'].get('topic', ''))}\"\n"
-                )
-                f.write(
-                    f"NTFY_SERVER=\"{escape_for_bash_config(merged_settings['ntfy'].get('server', 'https://ntfy.sh'))}\"\n\n"
-                )
-
-            if merged_settings.get("webhook", {}).get("enabled"):
-                f.write("# Custom Webhook\n")
-                f.write(
-                    f"CUSTOM_WEBHOOK_URL=\"{escape_for_bash_config(merged_settings['webhook'].get('url', ''))}\"\n\n"
-                )
 
         return {"status": "success", "message": "Settings saved successfully"}
 

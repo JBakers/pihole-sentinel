@@ -1,8 +1,9 @@
 # Testing Guide
 
-**Last Updated:** 2026-04-15
-**Current Tests:** 243 collected (`pytest --collect-only`)
-**Coverage:** ~20% (default suite); integration tests available via Docker
+**Last Updated:** 2026-11-28
+**Current Tests:** 632 collected (`pytest --collect-only`)
+**Coverage:** `dashboard/monitor.py` 73%, `install.py` 28% (default suite);
+integration tests available via Docker
 
 > This document consolidates the former TESTING_WORKFLOW.md and TEST_COVERAGE_PLAN.md
 > into a single testing reference.
@@ -25,20 +26,34 @@ make format           # Auto-format (black, isort)
 
 ### Current Test Files
 
-| File                               | Tests | Coverage Area                              |
-| ---------------------------------- | ----- | ------------------------------------------ |
-| `test_validation.py`               | 18    | Input validation, injection prevention     |
-| `test_api_handlers.py`             | 2     | Pi-hole API calls, response handling       |
-| `test_dhcp_parsing.py`             | 29    | DHCP config parsing, state detection       |
-| `test_dhcp_auto_detection.py`      | 2     | DHCP auto-detection and SSH push behaviour |
-| `test_system_settings.py`          | 11    | Settings loading/saving and defaults       |
-| `test_event_debounce.py`           | 17    | Event/fault debounce timing                |
-| `test_vip_detection.py`            | 6     | VIP location, MAC extraction, ARP          |
-| `test_error_handling.py`           | 30    | Custom exceptions and error handlers       |
-| `test_notification_transitions.py` | 5     | Notification state machine                 |
-| `test_install.py`                  | 30    | install.py deployment logic                |
-| `test_mock_pihole_dns.py`          | 3     | UDP DNS mock response builder              |
-| `test_integration.py`              | 18    | End-to-end Docker integration scenarios    |
+| File                                  | Tests | Coverage Area                                          |
+| ------------------------------------- | ----- | ------------------------------------------------------ |
+| `test_access_hardening.py`            | 19    | Restricted monitor key, forced command, password hash  |
+| `test_additional_coverage.py`         | 34    | Masking, settings merge, reminders, snooze             |
+| `test_api_handlers.py`                | 25    | Pi-hole API calls, response handling                   |
+| `test_audit_fixes.py`                 | 17    | Installer key/sync.conf reuse, sync temp dirs          |
+| `test_check_pihole_service_script.py` | 5     | `check_pihole_service.sh` behaviour                    |
+| `test_check_pihole_simple.py`         | 19    | Per-node Pi-hole health check                          |
+| `test_cleanup_db.py`                  | 7     | Database retention cleanup                             |
+| `test_database_schema.py`             | 9     | Schema and migration                                   |
+| `test_debug_override.py`              | 13    | Test-mode node override                                |
+| `test_dhcp_auto_detection.py`         | 28    | DHCP auto-detection and SSH push                       |
+| `test_dhcp_parsing.py`                | 29    | DHCP config parsing, state detection                   |
+| `test_dns_latency.py`                 | 11    | DNS latency health check                               |
+| `test_event_debounce.py`              | 17    | Event/fault debounce timing                            |
+| `test_install.py`                     | 46    | install.py preflight, rollback, uninstall              |
+| `test_integration.py`                 | 18    | Two-node Docker integration (skipped without Docker)   |
+| `test_integration_nnode.py`           | 8     | Three-node Docker integration (skipped without Docker) |
+| `test_mock_pihole_dns.py`             | 3     | UDP DNS mock response builder                          |
+| `test_monitor_coverage.py`            | 153   | API endpoints, login, sessions, helpers                |
+| `test_monitor_helpers.py`             | 46    | Webhook validation, snooze, node issues                |
+| `test_node_config.py`                 | 16    | Multi-node configuration loading                       |
+| `test_notification_transitions.py`    | 5     | Notification state machine                             |
+| `test_send_notification.py`           | 29    | Notification providers and templates                   |
+| `test_system_settings.py`             | 11    | System settings loading/saving                         |
+| `test_update_check.py`                | 21    | Update check and version comparison                    |
+| `test_validation.py`                  | 30    | Input validation, injection prevention                 |
+| `test_vip_detection.py`               | 13    | VIP location, MAC extraction, ARP                      |
 
 ### Well Tested
 
@@ -98,7 +113,7 @@ pytest tests/test_vip_detection.py --pdb
 pytest -m asyncio
 
 # Coverage report
-pytest --cov=dashboard --cov=setup --cov-report=html
+pytest --cov=dashboard --cov=install --cov-report=html
 ```
 
 ---
@@ -113,46 +128,20 @@ Located in `.github/scripts/`:
 | `run-syntax-checks.sh`     | Python & Bash syntax validation            |
 | `run-quality-checks.sh`    | print() statements, CRLF, required files   |
 | `run-security-scans.sh`    | Hardcoded secrets, bandit, permissions     |
-| `test-failover.sh`         | VIP, master/backup, DNS/DHCP failover      |
-| `test-dashboard.sh`        | API endpoint validation                    |
-| `generate-test-summary.sh` | Markdown test report                       |
-| `nightly-tests.sh`         | Automated nightly cron runner              |
 
 ```bash
 # Run all quality checks
 ./.github/scripts/run-all-tests.sh
-
-# Failover test (requires deployed environment)
-./.github/scripts/test-failover.sh <VIP> <primary_ip> <secondary_ip>
-
-# Dashboard API test
-./.github/scripts/test-dashboard.sh <monitor_ip> <api_key>
 ```
 
 ---
 
-## Coverage Improvement Plan
+## Coverage
 
-### Priority Gaps
-
-| Gap | Area                                           | Priority | Est. Effort |
-| --- | ---------------------------------------------- | -------- | ----------- |
-| 1   | Error handling (custom exceptions)             | HIGH     | 4h          |
-| 2   | API endpoint responses (Pydantic)              | HIGH     | 6h          |
-| 3   | Security hardening (rate limit, CORS)          | HIGH     | 3h          |
-| 4   | Async operations (monitor loop, notifications) | HIGH     | 8h          |
-| 5   | Configuration edge cases                       | MEDIUM   | 3h          |
-| 6   | Database operations (SQLite)                   | MEDIUM   | 4h          |
-
-**Total: ~28 hours to reach 60%+ coverage target**
-
-### Coverage Targets
-
-| Module                 | Current | Target |
-| ---------------------- | ------- | ------ |
-| `dashboard/monitor.py` | ~24%    | 60%    |
-| `install.py`           | ~17%    | 60%    |
-| Overall                | ~20%    | 60%+   |
+`make test` enforces the 60% coverage gate for `dashboard/` (`fail_under` in
+`pytest.ini`). The largest
+untested areas are the async monitor loop and the SSH deployment paths in
+`install.py`, which are exercised by the Docker integration suites instead.
 
 ### Test Infrastructure
 

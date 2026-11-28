@@ -2,7 +2,7 @@
 
 **Last Updated:** 2026-11-28
 **Active Branch:** `develop`
-**Current Version:** 0.28.0
+**Current Version:** 0.29.0
 
 This is the single source of truth for active work, priorities, and future design
 work. Completed release details belong in `CHANGELOG.md`; operational guidance
@@ -35,6 +35,16 @@ Completed milestones:
 
 There are no confirmed open product bugs. New defects take priority over the
 backlog below.
+
+### Open audit findings (audit of 0.27.2, November 2026)
+
+Fixed: S1, S2, S7, S8, S11, U1, U3, U5 (0.27.3 and 0.28.0). Still open:
+
+- [ ] U2: `pisen upgrade` for in-place upgrades without the full installer.
+- [ ] U6: installer support for a non-root sudo user end to end.
+- [ ] S4: verify SSH host key fingerprints instead of `StrictHostKeyChecking=no`.
+- [ ] S10: configurable VRRP router ID to avoid clashes on shared networks.
+- [ ] S3, S5, S6, U8, U4, U7, S9, U9: see the audit document.
 
 ## Branch and Release Model
 
@@ -94,6 +104,8 @@ Remaining release evidence:
 - [x] R9: add a minimal `pyproject.toml` for tool and project metadata.
 - [ ] Document or rename `system-requirements.txt` to a conventional, unambiguous
       system dependency filename.
+- [x] Remove unused scripts, templates, the archived PoC code and placeholder
+      tests (0.29.0).
 
 ### P2 - Project Maintenance
 
@@ -110,9 +122,8 @@ Remaining release evidence:
 ## Future v2 - Container Sidecar Architecture
 
 The container architecture proof of concept is outside the v1.0 release path.
-Its exact history is preserved in the annotated tag
-`archive/container-architecture-poc-2026-08-31`; the long-lived feature branch
-can therefore be retired.
+Its code was removed from the tree in 0.29.0 and is preserved in the annotated
+tag `archive/container-architecture-poc-2026-08-31`.
 
 Before implementation resumes:
 

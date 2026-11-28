@@ -194,42 +194,6 @@ class TestVIPDetectionEdgeCases:
                 assert not secondary_has_vip
 
 
-class TestVIPDetectionIntegration:
-    """
-    Integration tests for VIP detection.
-
-    These tests mock the subprocess calls to 'ip neigh show' and verify
-    the complete detection flow.
-    """
-
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_full_vip_detection_flow_primary(self):
-        """Test complete VIP detection when primary has VIP."""
-        # This would require extensive mocking of:
-        # - socket.socket for connection attempts
-        # - asyncio.create_subprocess_exec for 'ip neigh show'
-        # - asyncio.sleep for delays
-
-        # Placeholder for integration test
-        # Actual implementation would mock subprocess outputs
-        pass
-
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_full_vip_detection_flow_secondary(self):
-        """Test complete VIP detection when secondary has VIP."""
-        # Placeholder for integration test
-        pass
-
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_vip_detection_timeout_handling(self):
-        """Test VIP detection handles subprocess timeouts gracefully."""
-        # Placeholder for integration test
-        pass
-
-
 class TestSocketConnectionHandling:
     """Tests for socket connection handling in VIP detection."""
 

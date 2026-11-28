@@ -1,3 +1,53 @@
+## [0.29.0] - 2026-11-28
+
+Cleanup release: removes code, scripts and files that nothing uses any more,
+and fixes problems found while checking them.
+
+### Security
+
+- The monitor no longer writes a second copy of all notification secrets
+  (bot tokens, webhook URLs) to `/etc/pihole-sentinel/notify.conf`. Only
+  `notify.sh` read that file, and nothing ran `notify.sh`. The installer
+  deletes the old file on the monitor host.
+- The monitor service can no longer write to `/etc/pihole-sentinel`. The
+  installer used to make that directory owned by `pihole-monitor`; when the
+  monitor runs on a Pi-hole node, the same directory holds `sync.conf`, which
+  root's sync job reads. It is now `root:root` and removed from the unit's
+  `ReadWritePaths`.
+
+### Fixed
+
+- `pisen` crashed on every command with `NameError: name 'Path' is not
+  defined` (missing import since April 2026). `pisen dashboard` now also
+  explains the login.
+- Reminder notifications ("Repeat Interval" in Settings) were never sent: the
+  check existed but was never called from the polling loop.
+
+### Removed
+
+- `keepalived/scripts/notify.sh` and `keepalived/notify.conf.example`. The
+  monitor sends all notifications itself.
+- `keepalived/pihole1/` and `keepalived/pihole2/` config templates. The
+  installer generates these files and never used the templates.
+- The archived container proof of concept (`docker/sentinel-node/`,
+  `docker/sentinel-installer/`, `docker-compose.poc.yml`, `make poc*`). It is
+  preserved in the tag `archive/container-architecture-poc-2026-08-31`.
+- The legacy `status_history` table is no longer written on every poll (it was
+  never read). Old rows remain for migration and age out through the normal
+  retention cleanup.
+- Unused exception classes and request models in `monitor.py`.
+- `.github/scripts/test-failover.sh`, `test-dashboard.sh`, `nightly-tests.sh`
+  and `generate-test-summary.sh`: not used by CI or the Makefile, and
+  `test-dashboard.sh` took the API key as a command-line argument.
+- `dashboard/.env.test` (unused, tracked despite `.gitignore`).
+- `tests/test_error_handling.py` and four other placeholder tests that only
+  contained `pass` and tested nothing.
+
+### Documentation
+
+- `CLAUDE.md` codebase map, monitor functions and database schema match the
+  code. `docs/development/testing.md` lists the real test files and coverage.
+
 ## [0.28.0] - 2026-11-28
 
 ### Security

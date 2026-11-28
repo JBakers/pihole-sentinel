@@ -4,7 +4,6 @@ Tests for the 0.27.3 audit fixes:
 - install.py reuses the existing dashboard API key (U1)
 - install.py keeps existing sync.conf choices and forces DHCP sync off in
   DNS-only mode (U3)
-- notify.sh parses notify.conf as data instead of sourcing it (S8)
 - sync-pihole-config.sh no longer uses fixed /tmp paths (S7)
 """
 
@@ -166,68 +165,6 @@ class TestDeploySyncOptions:
         self._deploy(tmp_path, monkeypatch, existing=None, dhcp_enabled=False)
         text = (tmp_path / "generated_configs" / "sync.conf").read_text()
         assert 'SYNC_PEER_IPS="10.99.0.11 10.99.0.12"' in text
-
-
-# ---------------------------------------------------------------------------
-# S8: notify.sh never sources notify.conf
-# ---------------------------------------------------------------------------
-
-
-def _loader_script():
-    text = (REPO_ROOT / "keepalived" / "scripts" / "notify.sh").read_text()
-    match = re.search(r"^load_notify_config\(\) \{.*?^\}", text, re.S | re.M)
-    assert match, "load_notify_config() not found in notify.sh"
-    return match.group(0)
-
-
-def _run_loader(tmp_path, conf_text, mode=0o600):
-    conf = tmp_path / "notify.conf"
-    conf.write_text(conf_text)
-    os.chmod(conf, mode)
-    marker = tmp_path / "pwned"
-    script = (
-        _loader_script()
-        + f'\nload_notify_config "{conf}"; rc=$?\n'
-        + 'printf "rc=%s\\nS=%s\\nT=%s\\nN=%s\\nE=%s\\n" "$rc" "$NOTIFY_STARTUP" '
-        + '"$TELEGRAM_BOT_TOKEN" "$NTFY_SERVER" "${EVIL:-unset}"\n'
-    )
-    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, cwd=tmp_path)
-    values = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
-    return values, marker
-
-
-@pytest.mark.skipif(not Path("/bin/bash").exists(), reason="bash required")
-class TestNotifyConfigLoader:
-    def test_values_are_loaded_and_unescaped(self, tmp_path):
-        values, _ = _run_loader(
-            tmp_path,
-            'NOTIFY_STARTUP="true"\n'
-            'TELEGRAM_BOT_TOKEN="ab\\$c\\"d\\\\e\\!f"\n'
-            'NTFY_SERVER="https://ntfy.sh"  # Optional\n',
-        )
-        assert values["rc"] == "0"
-        assert values["S"] == "true"
-        assert values["T"] == 'ab$c"d\\e!f'
-        assert values["N"] == "https://ntfy.sh"
-
-    def test_commands_in_config_are_not_executed(self, tmp_path):
-        values, marker = _run_loader(
-            tmp_path,
-            'TELEGRAM_BOT_TOKEN="$(touch pwned)"\n' "$(touch pwned)\n" "`touch pwned`\n" 'EVIL="x"\n',
-        )
-        assert not marker.exists()
-        assert values["T"] == "$(touch pwned)"
-        assert values["E"] == "unset"
-
-    def test_world_writable_config_is_refused(self, tmp_path):
-        values, _ = _run_loader(tmp_path, 'NOTIFY_STARTUP="true"\n', mode=0o666)
-        assert values["rc"] == "1"
-        assert values["S"] == ""
-
-    def test_world_readable_config_is_accepted(self, tmp_path):
-        values, _ = _run_loader(tmp_path, 'NOTIFY_STARTUP="true"\n', mode=0o644)
-        assert values["rc"] == "0"
-        assert values["S"] == "true"
 
 
 # ---------------------------------------------------------------------------

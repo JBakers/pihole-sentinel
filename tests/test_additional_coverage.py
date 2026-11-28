@@ -163,6 +163,12 @@ class TestMergeSettings:
 class TestCheckAndSendReminders:
     """Tests for the reminder notification scheduler."""
 
+    def test_monitor_loop_runs_reminders(self, monitor):
+        """The reminder check must run in the polling loop (it never ran before 0.29.0)."""
+        import inspect
+
+        assert "await check_and_send_reminders()" in inspect.getsource(monitor.monitor_loop)
+
     @pytest.mark.asyncio
     async def test_no_config_file_returns_silently(self, monitor, tmp_path):
         """When config file is missing, function returns without error."""

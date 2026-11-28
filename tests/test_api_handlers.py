@@ -283,14 +283,6 @@ class TestCheckPiholeSimpleIntegration:
 
     @pytest.mark.asyncio
     @pytest.mark.integration
-    async def test_complete_check_success_flow(self):
-        """Test complete successful Pi-hole check flow."""
-        # This would mock all API calls and verify complete flow
-        # Placeholder for integration test
-        pass
-
-    @pytest.mark.asyncio
-    @pytest.mark.integration
     async def test_complete_check_offline_pihole(self):
         """Test check flow when Pi-hole is offline."""
         # Expected result structure when offline

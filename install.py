@@ -2060,6 +2060,9 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
                 )
                 subprocess.run(["sudo", "chmod", "600", settings_path], check=True)
 
+            # Remove the notify.conf secrets copy older monitors wrote
+            subprocess.run(["sudo", "rm", "-f", "/etc/pihole-sentinel/notify.conf"], check=True)
+
             # Service file: 644 root:root
             subprocess.run(
                 [
@@ -2113,8 +2116,9 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
             # Pre-deployment checks and directory setup
             print("Running pre-deployment checks...")
             print("├─ Creating required directories...")
-            # Create /etc/pihole-sentinel (required by systemd ReadWritePaths)
-            self.remote_exec(host, user, port, f"{S}mkdir -p /etc/pihole-sentinel", password)
+            # Older monitors wrote a second copy of the notification secrets to
+            # /etc/pihole-sentinel/notify.conf for a script nothing called.
+            self.remote_exec(host, user, port, f"{S}rm -f /etc/pihole-sentinel/notify.conf", password)
 
             # Create remote temp directory
             print("├─ Preparing deployment staging area...")
@@ -2318,8 +2322,9 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
                 f"{S}chmod 600 /opt/pihole-monitor/.ssh/id_pihole_sentinel",
                 f"{S}chown root:root /etc/systemd/system/pihole-monitor.service",
                 f"{S}chmod 644 /etc/systemd/system/pihole-monitor.service",
-                f"{S}chown pihole-monitor:pihole-monitor /etc/pihole-sentinel",
-                f"{S}chmod 755 /etc/pihole-sentinel",
+                # The monitor no longer writes here. Keep the directory root-owned:
+                # on a shared host it holds sync.conf, which root's sync job reads.
+                f"if [ -d /etc/pihole-sentinel ]; then {S}chown root:root /etc/pihole-sentinel; fi",
                 f"{S}chmod 644 /opt/VERSION",
                 f"{S}chmod 644 /opt/pihole-monitor/VERSION",
             ]
