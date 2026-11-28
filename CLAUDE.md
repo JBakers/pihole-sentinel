@@ -2,7 +2,7 @@
 
 **Last Updated:** 2026-11-28
 
-**Version:** 0.30.2
+**Version:** 0.31.0
 
 **Project:** Pi-hole Sentinel - High Availability for Pi-hole
 **Audit Status:** ✅ Production Ready (Score: 89/100 - Excellent)
@@ -594,7 +594,7 @@ pihole-sentinel/
 - `POST /api/notifications/test` - Test notification delivery
 - `GET /api/settings/system` - System settings (DHCP state)
 - `GET /api/update/status` - One-click updater state and rollout progress
-- `POST /api/update/start` - Start an update or rollback (session + password only)
+- `POST /api/update/start` - Start an update or rollback (dashboard session only)
 
 **Database Schema:**
 
@@ -616,7 +616,8 @@ events (
 The green "update available" banner has an **Update all** button. Security model:
 
 - `dashboard/monitor.py` (unprivileged) only writes `/opt/pihole-monitor/update/request`
-  after a logged-in session re-enters the password. The API key cannot start updates.
+  for a logged-in, same-origin dashboard session (sessions persist in `sessions.json`,
+  hashes only, 90 days). The API key cannot start updates.
 - `pihole-sentinel-update.path` starts `pihole-sentinel-update.service` (root), which runs
   `dashboard/sentinel_rollout.py` (stdlib only) from `/usr/local/lib/pihole-sentinel/`.
 - Releases carry `SHA256SUMS` + `SHA256SUMS.minisig`, signed in `release.yml` with the

@@ -1498,8 +1498,6 @@
                 <div class="modal-body">
                     <form class="update-form" onsubmit="submitUpdate(event)">
                         <p id="update-modal-text" class="section-description"></p>
-                        <label for="update-password">Dashboard password</label>
-                        <input type="password" id="update-password" autocomplete="current-password" required>
                         <div class="update-error" id="update-error"></div>
                         <div class="update-actions">
                             <button type="button" class="secondary" onclick="closeUpdateModal()">Cancel</button>
@@ -1798,17 +1796,15 @@
                 action === 'rollback' ? 'Roll back all components' : `Update all components to ${version}`;
             document.getElementById('update-modal-text').textContent = action === 'rollback'
                 ? 'Every node and the monitor go back to the version they had before the last update. Nodes without the VIP go first.'
-                : 'The signed release is verified first. Then the Pi-hole nodes are updated one at a time (the node with the VIP last), and finally this monitor. A node that fails its health check restores itself and the update stops. Pi-hole itself is not updated. When the monitor restarts at the end you will need to log in again.';
+                : 'The signed release is verified first. Then the Pi-hole nodes are updated one at a time (the node with the VIP last), and finally this monitor. A node that fails its health check restores itself and the update stops. Pi-hole itself is not updated. The monitor restarts at the end; you stay logged in.';
             document.getElementById('update-submit').textContent = action === 'rollback' ? 'Roll back' : 'Start update';
             document.getElementById('update-error').textContent = '';
-            document.getElementById('update-password').value = '';
             document.getElementById('update-modal').style.display = 'flex';
-            document.getElementById('update-password').focus();
+            document.getElementById('update-submit').focus();
         }
 
         function closeUpdateModal() {
             // Clicks inside the dialog stop propagating, so any call here closes it
-            document.getElementById('update-password').value = '';
             document.getElementById('update-modal').style.display = 'none';
         }
 
@@ -1816,16 +1812,14 @@
             event.preventDefault();
             const submit = document.getElementById('update-submit');
             const errorBox = document.getElementById('update-error');
-            const passwordInput = document.getElementById('update-password');
             submit.disabled = true;
             errorBox.textContent = '';
             try {
                 const resp = await fetch(`${API_BASE}/api/update/start`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ password: passwordInput.value, action: updateAction })
+                    body: JSON.stringify({ action: updateAction })
                 });
-                passwordInput.value = '';
                 if (!resp.ok) {
                     let detail = `Error ${resp.status}`;
                     try {
