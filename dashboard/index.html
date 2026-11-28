@@ -525,6 +525,81 @@
             background: rgba(255, 255, 255, 0.3);
         }
 
+        button.update-btn {
+            border: none;
+            cursor: pointer;
+            font-size: 14px;
+        }
+
+        .update-progress {
+            width: 100%;
+            margin-top: 10px;
+            font-size: 14px;
+        }
+
+        .update-steps {
+            list-style: none;
+            margin: 8px 0 0 0;
+            padding: 0;
+        }
+
+        .update-steps li {
+            padding: 3px 0;
+        }
+
+        .update-form label {
+            display: block;
+            font-weight: 500;
+            margin: 12px 0 6px 0;
+        }
+
+        .update-form input[type="password"] {
+            width: 100%;
+            padding: 10px 12px;
+            border: 1px solid #cbd5e1;
+            border-radius: 8px;
+            font-size: 15px;
+            box-sizing: border-box;
+        }
+
+        .update-form .update-actions {
+            display: flex;
+            gap: 10px;
+            justify-content: flex-end;
+            margin-top: 16px;
+        }
+
+        .update-form .primary {
+            background: #059669;
+            color: white;
+            border: none;
+            padding: 10px 18px;
+            border-radius: 8px;
+            font-weight: 600;
+            cursor: pointer;
+        }
+
+        .update-form .secondary {
+            background: none;
+            border: 1px solid #cbd5e1;
+            padding: 10px 18px;
+            border-radius: 8px;
+            cursor: pointer;
+            color: inherit;
+        }
+
+        .update-form .update-error {
+            color: #dc2626;
+            margin-top: 10px;
+            min-height: 1em;
+        }
+
+        body.dark-mode .update-form input[type="password"] {
+            background: #0f172a;
+            color: #e2e8f0;
+            border-color: #334155;
+        }
+
         .update-dismiss {
             background: none;
             border: none;
@@ -1225,8 +1300,21 @@
             <span class="update-banner-text">
                 New version available: <strong id="update-version"></strong>
             </span>
+            <button id="update-all-btn" class="update-btn" style="display: none;" onclick="openUpdateModal('update')">Update all</button>
             <a id="update-link" href="#" target="_blank" class="update-btn">View Release</a>
-            <button class="update-dismiss" onclick="dismissUpdate()">✕</button>
+            <button id="update-dismiss-btn" class="update-dismiss" onclick="dismissUpdate()">✕</button>
+        </div>
+
+        <!-- Rollout progress (hidden unless an update ran or is running) -->
+        <div id="update-progress-banner" class="update-banner" style="display: none; flex-wrap: wrap;">
+            <span id="update-progress-icon">⏳</span>
+            <span class="update-banner-text" id="update-progress-title">Updating…</span>
+            <button id="update-rollback-btn" class="update-btn" style="display: none;" onclick="openUpdateModal('rollback')">Roll back</button>
+            <button class="update-dismiss" id="update-progress-close" style="display: none;" onclick="closeUpdateProgress()">✕</button>
+            <div class="update-progress">
+                <div id="update-progress-message"></div>
+                <ul class="update-steps" id="update-steps"></ul>
+            </div>
         </div>
 
         <!-- Test Mode Banner (visible only when debug override is active) -->
@@ -1396,6 +1484,28 @@
                         <span class="command-icon">📊</span>
                         <span class="command-label">Recent Events</span>
                     </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Update confirmation modal -->
+        <div id="update-modal" class="modal-overlay" style="display: none;" onclick="closeUpdateModal(event)">
+            <div class="modal-content command-modal-content" style="max-width: 520px;" onclick="event.stopPropagation()">
+                <div class="modal-header">
+                    <h3 id="update-modal-title">Update all components</h3>
+                    <button class="modal-close" onclick="closeUpdateModal()">&times;</button>
+                </div>
+                <div class="modal-body">
+                    <form class="update-form" onsubmit="submitUpdate(event)">
+                        <p id="update-modal-text" class="section-description"></p>
+                        <label for="update-password">Dashboard password</label>
+                        <input type="password" id="update-password" autocomplete="current-password" required>
+                        <div class="update-error" id="update-error"></div>
+                        <div class="update-actions">
+                            <button type="button" class="secondary" onclick="closeUpdateModal()">Cancel</button>
+                            <button type="submit" class="primary" id="update-submit">Start</button>
+                        </div>
+                    </form>
                 </div>
             </div>
         </div>
@@ -1589,6 +1699,150 @@
                 }
             } catch (error) {
                 console.error('Update check failed:', error);
+            }
+        }
+
+        // One-click update: confirmation, start and progress polling
+        let updateAction = 'update';
+        let updatePollTimer = null;
+        let updateSeenRunning = false;
+
+        function escapeText(value) {
+            const div = document.createElement('div');
+            div.textContent = value == null ? '' : String(value);
+            return div.innerHTML;
+        }
+
+        async function refreshUpdateState() {
+            try {
+                const resp = await fetch(`${API_BASE}/api/update/status`);
+                if (!resp.ok) return null;
+                const data = await resp.json();
+                document.getElementById('update-all-btn').style.display =
+                    data.available && !data.running ? 'inline-block' : 'none';
+                renderUpdateProgress(data);
+                return data;
+            } catch (error) {
+                // The monitor restarts at the end of an update
+                if (updateSeenRunning) {
+                    document.getElementById('update-progress-message').textContent =
+                        'Monitor is restarting…';
+                }
+                return null;
+            }
+        }
+
+        function renderUpdateProgress(data) {
+            const banner = document.getElementById('update-progress-banner');
+            const p = data.progress;
+            if (!p || (!data.running && !updateSeenRunning &&
+                       localStorage.getItem('pihole-sentinel-rollout-seen') === p.started_at)) {
+                banner.style.display = 'none';
+                return;
+            }
+            const icons = { pending: '○', running: '⏳', ok: '✅', failed: '❌', skipped: '–' };
+            const running = data.running;
+            const verb = p.action === 'rollback' ? 'Rollback' : `Update to v${p.target}`;
+            let title = `${verb} running…`;
+            let icon = '⏳';
+            if (!running && p.state === 'done') { title = `${verb} finished`; icon = '✅'; }
+            if (!running && p.state === 'failed') { title = `${verb} failed`; icon = '❌'; }
+            banner.style.background = !running && p.state === 'failed'
+                ? 'linear-gradient(135deg, #dc2626 0%, #b91c1c 100%)' : '';
+            document.getElementById('update-progress-icon').textContent = icon;
+            document.getElementById('update-progress-title').textContent = title;
+            document.getElementById('update-progress-message').textContent = p.message || '';
+            document.getElementById('update-steps').innerHTML = (p.steps || []).map(step =>
+                `<li>${icons[step.state] || '○'} ${escapeText(step.name)}` +
+                (step.message ? ` — ${escapeText(step.message)}` : '') + '</li>'
+            ).join('');
+            document.getElementById('update-progress-close').style.display = running ? 'none' : 'inline-block';
+            document.getElementById('update-rollback-btn').style.display =
+                !running && p.action === 'update' && data.available ? 'inline-block' : 'none';
+            banner.style.display = 'flex';
+
+            if (running) {
+                updateSeenRunning = true;
+                document.getElementById('update-banner').style.display = 'none';
+                startUpdatePolling();
+            } else if (updateSeenRunning) {
+                stopUpdatePolling();
+                updateSeenRunning = false;
+                if (p.state === 'done') {
+                    // Load the new dashboard code after a successful update
+                    setTimeout(() => window.location.reload(), 3000);
+                }
+            }
+        }
+
+        function startUpdatePolling() {
+            if (!updatePollTimer) updatePollTimer = setInterval(refreshUpdateState, 3000);
+        }
+
+        function stopUpdatePolling() {
+            clearInterval(updatePollTimer);
+            updatePollTimer = null;
+        }
+
+        function closeUpdateProgress() {
+            fetch(`${API_BASE}/api/update/status`).then(r => r.json()).then(d => {
+                if (d.progress) localStorage.setItem('pihole-sentinel-rollout-seen', d.progress.started_at);
+            }).catch(() => {});
+            document.getElementById('update-progress-banner').style.display = 'none';
+        }
+
+        function openUpdateModal(action) {
+            updateAction = action;
+            const version = document.getElementById('update-version').textContent;
+            document.getElementById('update-modal-title').textContent =
+                action === 'rollback' ? 'Roll back all components' : `Update all components to ${version}`;
+            document.getElementById('update-modal-text').textContent = action === 'rollback'
+                ? 'Every node and the monitor go back to the version they had before the last update. Nodes without the VIP go first.'
+                : 'The signed release is verified first. Then the Pi-hole nodes are updated one at a time (the node with the VIP last), and finally this monitor. A node that fails its health check restores itself and the update stops. Pi-hole itself is not updated. When the monitor restarts at the end you will need to log in again.';
+            document.getElementById('update-submit').textContent = action === 'rollback' ? 'Roll back' : 'Start update';
+            document.getElementById('update-error').textContent = '';
+            document.getElementById('update-password').value = '';
+            document.getElementById('update-modal').style.display = 'flex';
+            document.getElementById('update-password').focus();
+        }
+
+        function closeUpdateModal() {
+            // Clicks inside the dialog stop propagating, so any call here closes it
+            document.getElementById('update-password').value = '';
+            document.getElementById('update-modal').style.display = 'none';
+        }
+
+        async function submitUpdate(event) {
+            event.preventDefault();
+            const submit = document.getElementById('update-submit');
+            const errorBox = document.getElementById('update-error');
+            const passwordInput = document.getElementById('update-password');
+            submit.disabled = true;
+            errorBox.textContent = '';
+            try {
+                const resp = await fetch(`${API_BASE}/api/update/start`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ password: passwordInput.value, action: updateAction })
+                });
+                passwordInput.value = '';
+                if (!resp.ok) {
+                    let detail = `Error ${resp.status}`;
+                    try {
+                        const body = await resp.json();
+                        detail = body.details || body.detail || detail;
+                    } catch (_) {}
+                    errorBox.textContent = detail;
+                    return;
+                }
+                document.getElementById('update-modal').style.display = 'none';
+                updateSeenRunning = true;
+                startUpdatePolling();
+                refreshUpdateState();
+            } catch (error) {
+                errorBox.textContent = 'Could not reach the monitor';
+            } finally {
+                submit.disabled = false;
             }
         }
 
@@ -2449,6 +2703,7 @@
             initCollapseState();
             loadCommandAvailability();
             setTimeout(checkForUpdates, 5000);
+            refreshUpdateState();
 
             let statusInterval = setInterval(fetchStatus, 10000);
             let historyInterval = setInterval(() => loadHistory(currentHours, null), 60000);

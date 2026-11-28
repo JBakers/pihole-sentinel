@@ -1,3 +1,63 @@
+## [0.30.0] - 2026-11-28
+
+One-click update: the green "new version available" banner in the dashboard
+gets an **Update all** button that updates the monitor and every Pi-hole node,
+without giving up the access hardening of 0.28.0.
+
+### New
+
+- **Update all** button in the update banner. After the dashboard password is
+  entered again, the monitor verifies the release and then updates the nodes
+  one at a time (nodes without the VIP first, the VIP holder last) and finally
+  itself. The banner shows the progress of every node and of the monitor.
+- **Roll back** button after an update: every node and the monitor return to
+  the files they had before the last update.
+- `sentinel-update` on every node (`apply X.Y.Z`, `status`, `rollback`):
+  downloads and verifies the release itself, replaces only the Sentinel
+  scripts in `/usr/local/bin`, keeps a backup, runs the health check and rolls
+  back automatically when it fails. Keepalived is not restarted, so the VIP
+  stays put.
+- Root updater on the monitor (`pihole-sentinel-update.service`, started by a
+  systemd path unit, `dashboard/sentinel_rollout.py`): verifies the release,
+  checks all nodes first, stops at the first failure, checks after each node
+  that some node still holds the VIP, and restores the monitor when the new
+  version does not come up.
+- `GET /api/update/status` and `POST /api/update/start`.
+- `docs/maintenance/updating.md`.
+
+### Security
+
+- Releases are signed: `release.yml` publishes `SHA256SUMS` and
+  `SHA256SUMS.minisig` (minisign, secret `MINISIGN_SECRET_KEY`). The trusted
+  comment binds the signature to the version. The public key is
+  `keys/release-signing.pub` and is installed on the monitor and every node.
+  Nothing is installed without a valid signature, a matching checksum and a
+  version newer than the installed one. The release job fails without the
+  secret instead of publishing an unsigned release.
+- The dashboard process stays unprivileged: it only writes a request file;
+  the root updater validates it (no symlinks, size limit, strict version).
+- Only a logged-in session plus the password can start an update; the API key
+  cannot. Wrong passwords count towards the login rate limit.
+- The monitor still cannot push files or commands to the nodes. Its restricted
+  key gains only `update X.Y.Z`, `update-status` and `update-rollback`; the
+  node runs `sentinel-update` with an empty environment. The sudoers rule for
+  non-root SSH users is extended to exactly these actions.
+- SSH from the root updater to the nodes runs as `pihole-monitor`.
+- Documented trade-offs: the signing key lives in GitHub Actions secrets, and
+  Python packages from PyPI are not covered by the release signature.
+
+### Improved
+
+- The installer installs `minisign` (and `curl`) on all hosts, the node
+  updater, the signing key, `/etc/pihole-sentinel/node-version`, and the
+  updater service and path unit on the monitor. Uninstall removes them again.
+
+### Upgrade notes
+
+- Install 0.30.0 once with the installer; versions before it have no updater.
+  Every later release can be installed with the button.
+- Hosts need HTTPS access to github.com to download releases.
+
 ## [0.29.0] - 2026-11-28
 
 Cleanup release: removes code, scripts and files that nothing uses any more,

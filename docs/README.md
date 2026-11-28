@@ -1,6 +1,6 @@
 # Pi-hole Sentinel Documentation
 
-**Latest version:** `0.29.0` — **Last Updated:** 2026-11-28
+**Latest version:** `0.30.0` — **Last Updated:** 2026-11-28
 
 > [!WARNING]
 > **Beta Software:** Pi-hole Sentinel is in active development. While stable enough for testing, expect potential breaking changes before v1.0.0. See [main README](../README.md) for details.
@@ -28,6 +28,7 @@
 ### 🔧 Maintenance
 
 - **[Configuration Sync](maintenance/sync.md)** - Keep Pi-holes synchronized
+- **[Updating](maintenance/updating.md)** - One-click updates, rollback and release signing
 - **Updating** — See [main README](../README.md#upgrading)
 - **Uninstalling** — See [main README](../README.md#uninstalling)
 
@@ -55,7 +56,8 @@ docs/
 │   ├── quick-start.md
 │   └── existing-setup.md
 ├── maintenance/
-│   └── sync.md
+│   ├── sync.md
+│   └── updating.md
 ├── development/
 │   ├── README.md
 │   ├── testing.md

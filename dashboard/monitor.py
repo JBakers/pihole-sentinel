@@ -11,12 +11,14 @@ import hashlib
 import hmac
 import ipaddress as _ipaddress
 import json
+import re
 import logging
 import os
 import secrets
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from collections import defaultdict
 from contextlib import asynccontextmanager
@@ -1529,6 +1531,143 @@ def _is_newer_version(latest: str, current: str) -> bool:
     except Exception as e:
         logger.warning(f"Version comparison failed: {e}")
         return False
+
+
+# ============================================================================
+# One-click update (dashboard button)
+# ============================================================================
+# The monitor runs unprivileged and cannot update anything itself. Starting an
+# update only writes a small request file; the root service
+# pihole-sentinel-update (dashboard/sentinel_rollout.py, triggered by a systemd
+# path unit) verifies the signed release and updates the nodes one at a time
+# and then this monitor. Progress comes back through a root-owned JSON file.
+
+UPDATE_REQUEST_FILE = os.getenv("UPDATE_REQUEST_FILE", "/opt/pihole-monitor/update/request")
+UPDATE_PROGRESS_FILE = os.getenv("UPDATE_PROGRESS_FILE", "/var/lib/pihole-sentinel/rollout.json")
+UPDATER_SCRIPT = os.getenv("UPDATER_SCRIPT", "/usr/local/lib/pihole-sentinel/sentinel_rollout.py")
+RELEASE_PUBKEY = os.getenv("RELEASE_PUBKEY", "/etc/pihole-sentinel/release-signing.pub")
+_UPDATE_VERSION_RE = re.compile(r"^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$")
+# A rollout that has not written progress for this long is considered dead
+_UPDATE_STALE_SECONDS = 60 * 60
+
+
+class UpdateStartRequest(BaseModel):
+    password: str = Field(..., min_length=1, max_length=1024)
+    action: str = Field("update", pattern="^(update|rollback)$")
+
+
+def _updater_installed() -> bool:
+    return os.path.isfile(UPDATER_SCRIPT) and os.path.isfile(RELEASE_PUBKEY)
+
+
+def _read_update_progress() -> Optional[dict]:
+    try:
+        with open(UPDATE_PROGRESS_FILE, "r") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _update_running(progress: Optional[dict]) -> bool:
+    if os.path.exists(UPDATE_REQUEST_FILE):
+        return True
+    if not progress or progress.get("state") != "running":
+        return False
+    try:
+        age = time.time() - os.path.getmtime(UPDATE_PROGRESS_FILE)
+    except OSError:
+        return False
+    return age < _UPDATE_STALE_SECONDS
+
+
+def _write_update_request(payload: dict) -> None:
+    """Atomically drop the request for the root updater."""
+    directory = os.path.dirname(UPDATE_REQUEST_FILE)
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".request.")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(payload, f)
+        os.replace(tmp, UPDATE_REQUEST_FILE)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+@app.get("/api/update/status", tags=["System"])
+async def get_update_status(api_key: str = Depends(verify_api_key)):
+    """State of the one-click updater and of the last rollout."""
+    progress = _read_update_progress()
+    return {
+        "available": _updater_installed(),
+        "running": _update_running(progress),
+        "current_version": read_version_string(),
+        "latest_version": _update_cache.get("latest_version"),
+        "progress": progress,
+    }
+
+
+@app.post("/api/update/start", tags=["System"])
+async def start_update(
+    body: UpdateStartRequest,
+    request: Request,
+    auth: str = Depends(verify_api_key),
+):
+    """Start the verified update (or a rollback) of the monitor and all nodes.
+
+    Only a logged-in dashboard session can do this (not the API key), and the
+    dashboard password must be entered again. Only the latest release that
+    GitHub reported, and only when it is newer than this monitor, can be
+    requested; the root updater checks its signature before installing it.
+    """
+    if auth != "session":
+        raise HTTPException(status_code=403, detail="Updates can only be started from the dashboard")
+    if not _updater_installed():
+        raise HTTPException(
+            status_code=503,
+            detail="The updater is not installed on this monitor. Run the installer "
+            "once with this version to enable one-click updates.",
+        )
+
+    client_ip = _get_client_ip(request)
+    now = time.time()
+    attempts = [t for t in login_attempt_store[client_ip] if now - t < LOGIN_WINDOW]
+    login_attempt_store[client_ip] = attempts
+    if len(attempts) >= LOGIN_ATTEMPTS:
+        raise HTTPException(status_code=429, detail="Too many attempts. Try again in 5 minutes.")
+    stored = CONFIG.get("dashboard_password_hash") or ""
+    ok = bool(stored) and await asyncio.to_thread(verify_dashboard_password, body.password, stored)
+    if not ok:
+        attempts.append(now)
+        logger.warning(f"Wrong password for update request from {client_ip}")
+        raise HTTPException(status_code=401, detail="Wrong password")
+
+    if _update_running(_read_update_progress()):
+        raise HTTPException(status_code=409, detail="An update is already running")
+
+    if body.action == "rollback":
+        payload = {"action": "rollback"}
+        message = f"Rollback of all components requested from the dashboard ({client_ip})"
+    else:
+        latest = _update_cache.get("latest_version") or ""
+        current = read_version_string()
+        if not _UPDATE_VERSION_RE.match(latest) or not _is_newer_version(latest, current):
+            raise HTTPException(status_code=409, detail="No newer release available")
+        payload = {"action": "update", "version": latest}
+        message = f"Update from {current} to {latest} requested from the dashboard " f"({client_ip})"
+
+    try:
+        _write_update_request(payload)
+    except OSError as e:
+        logger.error(f"Could not write the update request: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Could not start the update")
+    logger.info(message)
+    await log_event("info", message)
+    return {"started": True, **payload}
 
 
 async def init_db():

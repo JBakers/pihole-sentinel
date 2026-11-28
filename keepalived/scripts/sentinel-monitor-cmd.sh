@@ -10,13 +10,22 @@
 #
 # Allowed:
 #   set-dhcp true|false   write DHCP_ENABLED to /etc/keepalived/.env
+#   update <X.Y.Z>        install that signed release (sentinel-update apply)
+#   update-status         report version, VIP and health (sentinel-update status)
+#   update-rollback       restore the previous scripts (sentinel-update rollback)
+#
+# The update actions cannot bring in code from the monitor: the node downloads
+# the release itself and sentinel-update only installs it when its signature
+# matches the node's own pinned public key. A version is only a name.
 #
 # Exit codes: 0 ok, 2 command not allowed, 3 /etc/keepalived/.env missing,
-#             1 not root and the sudoers rule is missing (from sudo -n)
+#             1 not root and the sudoers rule is missing (from sudo -n);
+#             update actions return the exit code of sentinel-update
 
 set -u
 
 SELF="/usr/local/bin/sentinel-monitor-cmd"
+UPDATER="/usr/local/bin/sentinel-update"
 ENV_FILE="/etc/keepalived/.env"
 
 log() {
@@ -34,9 +43,38 @@ fi
 # The monitor sends the full path; accept the bare action too
 request="${request#"$SELF" }"
 
+# Run sentinel-update as root with a clean environment
+run_updater() {
+    [ -x "$UPDATER" ] || {
+        echo "sentinel-update is not installed; re-run the installer" >&2
+        exit 127
+    }
+    log "Monitor requested: $*"
+    exec env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+        "$UPDATER" "$@"
+}
+
 case "$request" in
     "set-dhcp true") value="true" ;;
     "set-dhcp false") value="false" ;;
+    "update-status")
+        [ "$(id -u)" -ne 0 ] && exec sudo -n "$SELF" update-status
+        run_updater status
+        ;;
+    "update-rollback")
+        [ "$(id -u)" -ne 0 ] && exec sudo -n "$SELF" update-rollback
+        run_updater rollback
+        ;;
+    update\ *)
+        version="${request#update }"
+        if ! [[ "$version" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]; then
+            log "Refused monitor command: ${request:0:80}"
+            echo "Command not allowed" >&2
+            exit 2
+        fi
+        [ "$(id -u)" -ne 0 ] && exec sudo -n "$SELF" update "$version"
+        run_updater apply "$version"
+        ;;
     *)
         log "Refused monitor command: ${request:0:80}"
         echo "Command not allowed" >&2

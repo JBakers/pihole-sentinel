@@ -15,6 +15,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import socket
 import string
 import subprocess
@@ -530,6 +531,9 @@ class SetupConfig:
                 "python3-venv",
                 "sshpass",
                 "dnsutils",
+                "curl",
+                # Verifies the signature of releases for one-click updates
+                "minisign",
             ]
             if role == "pihole":
                 packages = ["keepalived"] + base_packages
@@ -971,10 +975,14 @@ class SetupConfig:
         self.remote_exec(host, user, port, self.authorized_keys_install_cmd(pub_key, options), password)
 
         if user != "root":
-            # Non-root SSH user: allow exactly the two DHCP actions through sudo
+            # Non-root SSH user: allow exactly the monitor's actions through sudo.
+            # "update *" is a sudoers wildcard; sentinel-monitor-cmd accepts only
+            # a strict X.Y.Z version there and the release must be signed.
+            cmd = self.MONITOR_COMMAND
             rule = (
-                f"{user} ALL=(root) NOPASSWD: {self.MONITOR_COMMAND} set-dhcp true, "
-                f"{self.MONITOR_COMMAND} set-dhcp false"
+                f"{user} ALL=(root) NOPASSWD: {cmd} set-dhcp true, "
+                f"{cmd} set-dhcp false, {cmd} update-status, "
+                f"{cmd} update-rollback, {cmd} update *"
             )
             S = self._s(user)
             self.remote_exec(
@@ -988,6 +996,67 @@ class SetupConfig:
                 'rc=$?; rm -f "$tmp"; exit $rc',
                 password,
             )
+
+    RELEASE_PUBKEY_SRC = "keys/release-signing.pub"
+    RELEASE_PUBKEY_DEST = "/etc/pihole-sentinel/release-signing.pub"
+
+    def release_pubkey_available(self):
+        """Whether the repo carries the public key that signs releases."""
+        return os.path.isfile(self.RELEASE_PUBKEY_SRC)
+
+    def monitor_updater_files(self, staging_dir):
+        """(local source, staged name) pairs for the monitor's one-click updater."""
+        files = [
+            ("dashboard/sentinel_rollout.py", f"{staging_dir}/sentinel_rollout.py"),
+            ("systemd/pihole-sentinel-update.service", f"{staging_dir}/pihole-sentinel-update.service"),
+            ("systemd/pihole-sentinel-update.path", f"{staging_dir}/pihole-sentinel-update.path"),
+            ("requirements.txt", f"{staging_dir}/monitor-requirements.txt"),
+        ]
+        if self.release_pubkey_available():
+            files.append((self.RELEASE_PUBKEY_SRC, f"{staging_dir}/release-signing.pub"))
+        return files
+
+    def monitor_updater_commands(self, staging_dir, S):
+        """Shell commands that install the updater from staging_dir on the monitor.
+
+        The dashboard (user pihole-monitor) only gets write access to
+        /opt/pihole-monitor/update; the updater itself runs as root from a
+        systemd path unit and verifies every release signature.
+        """
+        commands = [
+            f"{S}install -d -o root -g root -m 755 /usr/local/lib/pihole-sentinel /var/lib/pihole-sentinel /etc/pihole-sentinel",
+            f"{S}install -o root -g root -m 644 {staging_dir}/sentinel_rollout.py /usr/local/lib/pihole-sentinel/sentinel_rollout.py",
+            f"{S}install -o root -g root -m 644 {staging_dir}/pihole-sentinel-update.service /etc/systemd/system/pihole-sentinel-update.service",
+            f"{S}install -o root -g root -m 644 {staging_dir}/pihole-sentinel-update.path /etc/systemd/system/pihole-sentinel-update.path",
+            # Lets the first one-click update skip pip when requirements did not change
+            f"{S}install -o root -g root -m 644 {staging_dir}/monitor-requirements.txt /var/lib/pihole-sentinel/monitor-requirements.txt",
+            f"{S}install -d -o pihole-monitor -g pihole-monitor -m 700 /opt/pihole-monitor/update",
+        ]
+        if self.release_pubkey_available():
+            commands.append(
+                f"{S}install -o root -g root -m 644 {staging_dir}/release-signing.pub {self.RELEASE_PUBKEY_DEST}"
+            )
+        return commands
+
+    def monitor_updater_enable_commands(self, S):
+        if not self.release_pubkey_available():
+            return []
+        return [
+            f"{S}systemctl daemon-reload",
+            f"{S}systemctl enable --now pihole-sentinel-update.path >/dev/null 2>&1",
+        ]
+
+    def node_updater_commands(self, staging_dir, S):
+        """Shell commands that prepare a node for verified one-click updates."""
+        commands = [
+            f"{S}install -d -o root -g root -m 755 /etc/pihole-sentinel /var/lib/pihole-sentinel",
+            f"{S}install -o root -g root -m 644 {staging_dir}/node-version /etc/pihole-sentinel/node-version",
+        ]
+        if self.release_pubkey_available():
+            commands.append(
+                f"{S}install -o root -g root -m 644 {staging_dir}/release-signing.pub {self.RELEASE_PUBKEY_DEST}"
+            )
+        return commands
 
     def setup_ssh_keys(self):
         """Generate SSH key and distribute to all servers."""
@@ -2078,6 +2147,16 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
                 check=True,
             )
 
+            # One-click updater (root service + path unit + signing key)
+            print("Installing the one-click updater...")
+            with tempfile.TemporaryDirectory(prefix="pihole-sentinel-") as updater_dir:
+                for local, staged in self.monitor_updater_files(updater_dir):
+                    shutil.copyfile(local, staged)
+                for cmd in self.monitor_updater_commands(updater_dir, "sudo ") + self.monitor_updater_enable_commands(
+                    "sudo "
+                ):
+                    subprocess.run(cmd, shell=True, check=True)  # nosec B602 - fixed commands
+
             # Enable and start service
             print("Starting service...")
             subprocess.run(["sudo", "systemctl", "daemon-reload"], check=True)
@@ -2145,6 +2224,7 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
                 ("requirements.txt", f"{staging_dir}/requirements.txt"),
                 ("VERSION", f"{staging_dir}/VERSION"),
             ]
+            files_to_copy += self.monitor_updater_files(staging_dir)
 
             total_files = len(files_to_copy)
             for idx, (local, remote) in enumerate(files_to_copy, 1):
@@ -2330,6 +2410,16 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
             ]
             for cmd in perms_commands:
                 self.remote_exec(host, user, port, cmd, password)
+
+            print("├─ Installing the one-click updater...")
+            for cmd in self.monitor_updater_commands(staging_dir, S):
+                self.remote_exec(host, user, port, cmd, password)
+            for cmd in self.monitor_updater_enable_commands(S):
+                self.remote_exec(host, user, port, cmd, password)
+            if not self.release_pubkey_available():
+                print(
+                    f"{Colors.YELLOW}│  ⚠ {self.RELEASE_PUBKEY_SRC} missing: one-click updates stay disabled{Colors.END}"
+                )
 
             print("└─ Starting service...")
             self.remote_exec(host, user, port, f"{S}systemctl daemon-reload", password)
@@ -2521,8 +2611,15 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
                     "keepalived/scripts/sentinel-monitor-cmd.sh",
                     f"{staging_dir}/sentinel-monitor-cmd",
                 ),
+                (
+                    "keepalived/scripts/sentinel-update.sh",
+                    f"{staging_dir}/sentinel-update",
+                ),
                 ("bin/pisen", f"{staging_dir}/pisen"),
+                ("VERSION", f"{staging_dir}/node-version"),
             ]
+            if self.release_pubkey_available():
+                files_to_copy.append((self.RELEASE_PUBKEY_SRC, f"{staging_dir}/release-signing.pub"))
 
             total_files = len(files_to_copy)
             for idx, (local, remote) in enumerate(files_to_copy, 1):
@@ -2561,7 +2658,7 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
                 f"{S}chown root:root /etc/keepalived/.env",
                 f"{S}chmod 600 /etc/keepalived/.env",
                 # Copy and fix line endings for scripts
-                "for script in check_pihole_service.sh check_dhcp_service.sh dhcp_control.sh keepalived_notify.sh sentinel-monitor-cmd; do "
+                "for script in check_pihole_service.sh check_dhcp_service.sh dhcp_control.sh keepalived_notify.sh sentinel-monitor-cmd sentinel-update; do "
                 + f"sed -i 's/\\r$//' {staging_dir}/$script && "
                 + f"{S}cp {staging_dir}/$script /usr/local/bin/$script && "
                 + f"{S}chown root:root /usr/local/bin/$script && "
@@ -2573,6 +2670,8 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
                 f"{S}chmod 755 /usr/local/bin/pisen",
                 f"{S}systemctl enable keepalived",
             ]
+            # Verified one-click updates: signing key, installed version, state dir
+            commands += self.node_updater_commands(staging_dir, S)
 
             for cmd in commands:
                 self.remote_exec(host, user, port, cmd, password)
@@ -3164,6 +3263,10 @@ WantedBy=timers.target
                 "systemctl stop  pihole-monitor 2>/dev/null || true",
                 "systemctl disable pihole-monitor 2>/dev/null || true",
                 "rm -f /etc/systemd/system/pihole-monitor.service",
+                "systemctl disable --now pihole-sentinel-update.path 2>/dev/null || true",
+                "rm -f /etc/systemd/system/pihole-sentinel-update.path /etc/systemd/system/pihole-sentinel-update.service",
+                "rm -rf /usr/local/lib/pihole-sentinel /var/lib/pihole-sentinel",
+                "rm -f /etc/pihole-sentinel/release-signing.pub",
                 "systemctl daemon-reload",
                 "rm -rf /opt/pihole-monitor",
                 # Remove service user (only if it was created by sentinel)
@@ -3195,7 +3298,10 @@ WantedBy=timers.target
                 "rm -f /usr/local/bin/dhcp_control.sh",
                 "rm -f /usr/local/bin/keepalived_notify.sh",
                 "rm -f /usr/local/bin/sentinel-monitor-cmd",
+                "rm -f /usr/local/bin/sentinel-update",
                 "rm -f /etc/sudoers.d/pihole-sentinel-monitor",
+                "rm -f /etc/pihole-sentinel/release-signing.pub /etc/pihole-sentinel/node-version",
+                "rm -rf /var/lib/pihole-sentinel",
                 # Drop the monitor's restricted key from authorized_keys
                 f"sed -i '/ {self.MONITOR_KEY_COMMENT}$/d' ~/.ssh/authorized_keys 2>/dev/null || true",
                 "rm -f /var/log/keepalived-notify.log",
@@ -3342,7 +3448,10 @@ class Uninstaller:
             "/usr/local/bin/keepalived_notify.sh",
             "/usr/local/bin/notify.sh",
             "/usr/local/bin/sentinel-monitor-cmd",
+            "/usr/local/bin/sentinel-update",
             "/etc/sudoers.d/pihole-sentinel-monitor",
+            "/etc/pihole-sentinel/release-signing.pub",
+            "/etc/pihole-sentinel/node-version",
         ]
         for script in scripts:
             self.run_cmd(["rm", "-f", script])
@@ -3371,8 +3480,11 @@ systemctl disable keepalived 2>/dev/null || true
 sleep 2
 
 echo "Removing systemd service..."
+systemctl disable --now pihole-sentinel-update.path 2>/dev/null || true
 rm -f /etc/systemd/system/pihole-monitor.service
+rm -f /etc/systemd/system/pihole-sentinel-update.path /etc/systemd/system/pihole-sentinel-update.service
 systemctl daemon-reload
+rm -rf /usr/local/lib/pihole-sentinel /var/lib/pihole-sentinel
 
 echo "Removing application files..."
 if [ "$KEEP_CONFIGS" = "false" ]; then
@@ -3397,6 +3509,8 @@ rm -f /usr/local/bin/check_dhcp_service.sh
 rm -f /usr/local/bin/dhcp_control.sh
 rm -f /usr/local/bin/keepalived_notify.sh
 rm -f /usr/local/bin/notify.sh
+rm -f /usr/local/bin/sentinel-monitor-cmd
+rm -f /usr/local/bin/sentinel-update
 
 echo "Removing logs..."
 rm -f /var/log/pihole-monitor.log*
