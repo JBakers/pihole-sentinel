@@ -611,6 +611,16 @@ class TestGenerateConfigsNNode:
         assert "PRIMARY_IP=10.99.0.11" in env
         assert "SECONDARY_IP=10.99.0.12" in env
 
+    @pytest.mark.parametrize("dhcp_enabled, expected", [(True, "auto"), (False, "disabled")])
+    def test_monitor_env_dhcp_mode(self, tmp_path, monkeypatch, dhcp_enabled, expected):
+        c = _make_nnode_config(3)
+        c.config["dhcp_enabled"] = dhcp_enabled
+        monkeypatch.chdir(tmp_path)
+        c.generate_configs()
+
+        env = (tmp_path / "generated_configs" / "monitor.env").read_text()
+        assert f"DHCP_MODE={expected}" in env
+
     def test_node_env_has_correct_priority_state(self, tmp_path, monkeypatch):
         c = _make_nnode_config(3)
         monkeypatch.chdir(tmp_path)
