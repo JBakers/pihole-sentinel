@@ -1,0 +1,17 @@
+[Unit]
+Description=Pi-hole Sentinel - verified one-click update of the monitor and all nodes
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Standard library only, isolated mode: the monitor venv may change meanwhile
+ExecStart=/usr/bin/python3 -I /usr/local/lib/pihole-sentinel/sentinel_rollout.py
+TimeoutStartSec=45min
+PrivateTmp=true
+ProtectHome=true
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true

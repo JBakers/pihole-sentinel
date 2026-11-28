@@ -21,13 +21,13 @@ Usage:
 import argparse
 import json as _json
 import os
-import shlex
 import subprocess
 import sys
 import urllib.error
 import urllib.request
 from datetime import date
-from typing import Dict, Optional, Tuple
+from pathlib import Path
+from typing import Dict
 
 # ==================== Colors Class ====================
 
@@ -241,6 +241,13 @@ class PisenCommands:
         print(f"  • Browser: {Colors.CYAN}{dashboard_url}{Colors.END}")
         print(f"  • Mobile:  {Colors.CYAN}{dashboard_url}{Colors.END}")
 
+        print(f"\n{Colors.BOLD}Login:{Colors.END}")
+        print("  Use the dashboard password set during installation. To change it:")
+        print(
+            f"  {Colors.DIM}sudo /opt/pihole-monitor/venv/bin/python "
+            f"/opt/pihole-monitor/monitor.py --set-password{Colors.END}"
+        )
+
         if self.server_type == "monitor":
             print(f"\n{Colors.BOLD}Service Status:{Colors.END}")
             result = subprocess.run(
@@ -346,29 +353,29 @@ class PisenCommands:
 
         print(f"{Colors.BOLD}Step 1: Check Current VIP Location{Colors.END}")
         print(f"   Run: {Colors.CYAN}pisen vip{Colors.END}")
-        print(f"   Note which server currently has the VIP\n")
+        print("   Note which server currently has the VIP\n")
 
         print(f"{Colors.BOLD}Step 2: Stop Pi-hole FTL on MASTER server{Colors.END}")
-        print(f"   SSH to the server that HAS the VIP")
+        print("   SSH to the server that HAS the VIP")
         print(f"   Run: {Colors.CYAN}systemctl stop pihole-FTL{Colors.END}\n")
 
         print(f"{Colors.BOLD}Step 3: Watch the Failover{Colors.END}")
-        print(f"   • VIP should move to the other server (< 3 seconds)")
-        print(f"   • Check dashboard for status change")
+        print("   • VIP should move to the other server (< 3 seconds)")
+        print("   • Check dashboard for status change")
         print(f"   • Check logs: {Colors.CYAN}pisen logs{Colors.END}\n")
 
         print(f"{Colors.BOLD}Step 4: Verify{Colors.END}")
         print(f"   • Run: {Colors.CYAN}pisen vip{Colors.END}")
-        print(f"   • VIP should now be on the other server")
+        print("   • VIP should now be on the other server")
         print(f"   • Test DNS: {Colors.CYAN}dig @{vip} example.com{Colors.END}\n")
 
         print(f"{Colors.BOLD}Step 5: Restore Service{Colors.END}")
-        print(f"   On the server where you stopped FTL:")
+        print("   On the server where you stopped FTL:")
         print(f"   Run: {Colors.CYAN}systemctl start pihole-FTL{Colors.END}\n")
 
         print(f"{Colors.BOLD}Step 6: Observe Recovery{Colors.END}")
-        print(f"   • VIP should return to primary (if priority is higher)")
-        print(f"   • Check dashboard for recovery event")
+        print("   • VIP should return to primary (if priority is higher)")
+        print("   • Check dashboard for recovery event")
         print(f"   • Verify: {Colors.CYAN}pisen vip{Colors.END}\n")
 
         print(f"{Colors.GREEN}{Colors.BOLD}✓ Failover test complete!{Colors.END}")
@@ -474,7 +481,8 @@ class PisenCommands:
 
         try:
             req = urllib.request.Request(url, headers={"X-API-Key": api_key})
-            with urllib.request.urlopen(req, timeout=5) as resp:
+            # URL is always http://<ip>:<port>/api/status built above
+            with urllib.request.urlopen(req, timeout=5) as resp:  # nosec B310
                 data = _json.loads(resp.read().decode())
         except urllib.error.HTTPError as e:
             if e.code == 403:

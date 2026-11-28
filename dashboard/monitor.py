@@ -5,16 +5,20 @@ No SSH required, simple API calls
 """
 
 import asyncio
+import base64
 import copy
+import hashlib
 import hmac
 import ipaddress as _ipaddress
 import json
+import re
 import logging
 import os
 import secrets
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from collections import defaultdict
 from contextlib import asynccontextmanager
@@ -32,7 +36,7 @@ from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Request, Security
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.security import APIKeyHeader
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -171,6 +175,8 @@ CONFIG = {
         "NOTIFY_CONFIG_PATH", "/opt/pihole-monitor/notify_settings.json"
     ),
     "api_key": os.getenv("API_KEY"),
+    # scrypt hash of the dashboard password (see hash_dashboard_password)
+    "dashboard_password_hash": os.getenv("DASHBOARD_PASSWORD_HASH", "").strip(),
     # DHCP handling: "auto" (default) detects DHCP usage from the Pi-hole API;
     # "disabled" runs in DNS-only mode (no DHCP queries, warnings or failover).
     "dhcp_mode": os.getenv("DHCP_MODE", "auto").strip().lower(),
@@ -295,7 +301,6 @@ class VersionResponse(BaseModel):
 class ClientConfigResponse(BaseModel):
     """Client configuration for dashboard UI"""
 
-    api_key: str = Field(..., description="API key for dashboard requests")
     version: str = Field(..., description="Current Pi-hole Sentinel version")
 
 
@@ -396,50 +401,12 @@ class EventsResponse(BaseModel):
     )
 
 
-class NotificationSettingsRequest(BaseModel):
-    """Notification settings update request"""
-
-    enabled: bool = Field(True, description="Enable or disable notifications")
-    events: Dict[str, bool] = Field(
-        default_factory=dict, description="Which event types to notify on"
-    )
-    telegram: Optional[Dict] = Field(None, description="Telegram bot configuration")
-    discord: Optional[Dict] = Field(None, description="Discord webhook configuration")
-    pushover: Optional[Dict] = Field(None, description="Pushover service configuration")
-    ntfy: Optional[Dict] = Field(None, description="Ntfy service configuration")
-    webhook: Optional[Dict] = Field(None, description="Custom webhook configuration")
-    templates: Optional[Dict[str, str]] = Field(
-        None, description="Custom message templates per event"
-    )
-    repeat: Optional[Dict] = Field(
-        None, description="Reminder/repeat notification settings"
-    )
-    snooze: Optional[Dict] = Field(None, description="Snooze settings")
-
-
-class NotificationTestRequest(BaseModel):
-    """Request to send a test notification"""
-
-    service: str = Field(
-        ..., description="Service to test (telegram, discord, pushover, ntfy, webhook)"
-    )
-    event_type: str = Field(
-        default="test", description="Event type for template selection"
-    )
-
-
 class NotificationTestResponse(BaseModel):
     """Response from test notification request"""
 
     success: bool = Field(..., description="Whether notification was sent")
     message: str = Field(..., description="Status message")
     service: str = Field(..., description="Service that was tested")
-
-
-class SnoozeRequest(BaseModel):
-    """Request to snooze notifications"""
-
-    minutes: int = Field(..., description="Duration to snooze in minutes (1-480)")
 
 
 class SnoozeResponse(BaseModel):
@@ -452,14 +419,6 @@ class SnoozeResponse(BaseModel):
     remaining_seconds: Optional[int] = Field(
         None, description="Seconds remaining in snooze"
     )
-
-
-class ErrorResponse(BaseModel):
-    """Standard error response"""
-
-    error: str = Field(..., description="Error message")
-    detail: Optional[str] = Field(None, description="Additional error details")
-    status_code: int = Field(..., description="HTTP status code")
 
 
 @asynccontextmanager
@@ -506,16 +465,137 @@ app = FastAPI(
     ],
 )
 
-# Security: API Key authentication
-api_key_header = APIKeyHeader(name="X-API-Key", auto_error=True)
+# ============================================================================
+# Security: dashboard login (session cookie) and API key (scripts, pisen)
+# ============================================================================
+
+api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
+
+SESSION_COOKIE = "sentinel_session"
+SESSION_TTL_SECONDS = 7 * 24 * 3600
+_MAX_SESSIONS = 200
+# sha256(session token) -> expiry timestamp; only hashes are kept in memory
+_sessions: Dict[str, float] = {}
+
+_SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2**14, 8, 1
+_DOCS_PATHS = ("/api/docs", "/api/redoc", "/api/openapi.json")
 
 
-async def verify_api_key(api_key: str = Security(api_key_header)):
-    """Verify API key for protected endpoints (timing-safe comparison)."""
-    if not hmac.compare_digest(api_key, CONFIG["api_key"]):
+def _b64(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).decode().rstrip("=")
+
+
+def _unb64(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def hash_dashboard_password(password: str) -> str:
+    """Return 'scrypt:N:r:p:salt:hash' for the dashboard password.
+
+    The format uses no '$' so it is safe in .env and systemd EnvironmentFile.
+    """
+    salt = secrets.token_bytes(16)
+    digest = hashlib.scrypt(
+        password.encode(), salt=salt, n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P, dklen=32
+    )
+    return f"scrypt:{_SCRYPT_N}:{_SCRYPT_R}:{_SCRYPT_P}:{_b64(salt)}:{_b64(digest)}"
+
+
+def verify_dashboard_password(password: str, stored: str) -> bool:
+    """Timing-safe check of a password against a hash_dashboard_password value."""
+    try:
+        algo, n, r, p, salt, digest = stored.split(":")
+        if algo != "scrypt":
+            return False
+        expected = _unb64(digest)
+        actual = hashlib.scrypt(
+            password.encode(),
+            salt=_unb64(salt),
+            n=int(n),
+            r=int(r),
+            p=int(p),
+            dklen=len(expected),
+        )
+        return hmac.compare_digest(actual, expected)
+    except (ValueError, TypeError):
+        return False
+
+
+def _session_key(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def create_session() -> str:
+    """Create a login session and return its (secret) cookie token."""
+    now = time.time()
+    for key in [k for k, exp in _sessions.items() if exp <= now]:
+        _sessions.pop(key, None)
+    while len(_sessions) >= _MAX_SESSIONS:
+        _sessions.pop(min(_sessions, key=_sessions.get))
+    token = secrets.token_urlsafe(32)
+    _sessions[_session_key(token)] = now + SESSION_TTL_SECONDS
+    return token
+
+
+def session_valid(token: Optional[str]) -> bool:
+    if not token:
+        return False
+    key = _session_key(token)
+    expiry = _sessions.get(key)
+    if expiry is None:
+        return False
+    if expiry <= time.time():
+        _sessions.pop(key, None)
+        return False
+    return True
+
+
+def end_session(token: Optional[str]) -> None:
+    if token:
+        _sessions.pop(_session_key(token), None)
+
+
+def _request_is_https(request: Request) -> bool:
+    if request.url.scheme == "https":
+        return True
+    if os.environ.get("TRUST_PROXY_HEADERS", "false").lower() == "true":
+        return request.headers.get("X-Forwarded-Proto", "").lower() == "https"
+    return False
+
+
+def _same_origin(request: Request) -> bool:
+    """Reject cross-site writes made with the session cookie (CSRF defence).
+
+    SameSite=Strict already keeps the cookie off cross-site requests; this is
+    a second check on the Origin (or Referer) header when the browser sends one.
+    """
+    source = request.headers.get("Origin") or request.headers.get("Referer")
+    if not source:
+        return True
+    host = request.headers.get("Host", "")
+    return urlparse(source).netloc == host
+
+
+async def verify_api_key(
+    request: Request, api_key: Optional[str] = Security(api_key_header)
+):
+    """Allow a request with a valid login session or a valid X-API-Key header.
+
+    The dashboard uses the session cookie; scripts and `pisen` use the API key.
+    """
+    if session_valid(request.cookies.get(SESSION_COOKIE)):
+        if request.method not in ("GET", "HEAD", "OPTIONS") and not _same_origin(
+            request
+        ):
+            logger.warning("Cross-origin write with a session cookie refused")
+            raise HTTPException(status_code=403, detail="Cross-origin request refused")
+        return "session"
+    if api_key and api_key != "null":
+        if hmac.compare_digest(api_key.encode(), CONFIG["api_key"].encode()):
+            return api_key
         logger.warning("Invalid API key attempt from client")
         raise HTTPException(status_code=403, detail="Invalid API key")
-    return api_key
+    raise HTTPException(status_code=401, detail="Not authenticated")
 
 
 def validate_webhook_url(url: str) -> bool:
@@ -633,54 +713,6 @@ class PiholeSentinelException(Exception):
         self.status_code = status_code
         self.details = details or {}
         super().__init__(self.message)
-
-
-class ConfigurationError(PiholeSentinelException):
-    """Raised when configuration is invalid or missing"""
-
-    def __init__(self, message: str, details: Optional[Dict] = None):
-        super().__init__(message, status_code=400, details=details)
-
-
-class AuthenticationError(PiholeSentinelException):
-    """Raised when authentication fails"""
-
-    def __init__(
-        self,
-        message: str = "Invalid or missing API key",
-        details: Optional[Dict] = None,
-    ):
-        super().__init__(message, status_code=403, details=details)
-
-
-class RateLimitError(PiholeSentinelException):
-    """Raised when rate limit is exceeded"""
-
-    def __init__(
-        self, message: str = "Too many requests", details: Optional[Dict] = None
-    ):
-        super().__init__(message, status_code=429, details=details)
-
-
-class NotificationError(PiholeSentinelException):
-    """Raised when notification sending fails"""
-
-    def __init__(self, message: str, service: str = "", details: Optional[Dict] = None):
-        if details is None:
-            details = {}
-        details["service"] = service
-        super().__init__(
-            f"Notification failed ({service}): {message}",
-            status_code=500,
-            details=details,
-        )
-
-
-class DatabaseError(PiholeSentinelException):
-    """Raised when database operation fails"""
-
-    def __init__(self, message: str, details: Optional[Dict] = None):
-        super().__init__(f"Database error: {message}", status_code=500, details=details)
 
 
 # ============================================================================
@@ -1173,6 +1205,19 @@ app.add_middleware(
 
 
 @app.middleware("http")
+async def protect_api_docs(request: Request, call_next):
+    """API docs and the OpenAPI schema need a login session or the API key."""
+    if request.url.path.startswith(_DOCS_PATHS):
+        api_key = request.headers.get("X-API-Key", "")
+        key_ok = bool(api_key) and hmac.compare_digest(
+            api_key.encode(), CONFIG["api_key"].encode()
+        )
+        if not key_ok and not session_valid(request.cookies.get(SESSION_COOKIE)):
+            return RedirectResponse(url="/login", status_code=303)
+    return await call_next(request)
+
+
+@app.middleware("http")
 async def security_headers(request: Request, call_next):
     """Add security headers to every response."""
     response = await call_next(request)
@@ -1203,37 +1248,113 @@ app.add_exception_handler(Exception, handle_generic_exception)
 _dashboard_dir = os.path.dirname(os.path.abspath(__file__))
 
 
-@app.get("/")
-async def serve_index():
-    """Serve main dashboard UI with API key injected server-side."""
-    html_path = os.path.join(_dashboard_dir, "index.html")
+def _serve_page(filename: str, request: Request, require_login: bool = True):
+    """Serve a dashboard HTML page, redirecting to /login without a session."""
+    if require_login and not session_valid(request.cookies.get(SESSION_COOKIE)):
+        return RedirectResponse(url="/login", status_code=303)
+    html_path = os.path.join(_dashboard_dir, filename)
     with open(html_path, "r") as f:
         html_content = f.read()
-    # Inject API key and version as meta tags so no unauthenticated endpoint is needed
     import html as html_mod
 
     meta_tags = (
-        f'<meta name="api-key" content="{html_mod.escape(CONFIG["api_key"])}">'
         f'<meta name="app-version" content="{html_mod.escape(read_version_string())}">'
     )
     html_content = html_content.replace("</head>", f"{meta_tags}\n</head>", 1)
-    return HTMLResponse(content=html_content)
+    return HTMLResponse(content=html_content, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/")
+async def serve_index(request: Request):
+    """Serve the main dashboard (login required)."""
+    return _serve_page("index.html", request)
 
 
 @app.get("/settings.html")
-async def serve_settings():
-    """Serve settings UI with API key injected server-side."""
-    html_path = os.path.join(_dashboard_dir, "settings.html")
-    with open(html_path, "r") as f:
-        html_content = f.read()
-    import html as html_mod
+async def serve_settings(request: Request):
+    """Serve the settings page (login required)."""
+    return _serve_page("settings.html", request)
 
-    meta_tags = (
-        f'<meta name="api-key" content="{html_mod.escape(CONFIG["api_key"])}">'
-        f'<meta name="app-version" content="{html_mod.escape(read_version_string())}">'
+
+@app.get("/login")
+async def serve_login(request: Request):
+    """Serve the login page."""
+    if session_valid(request.cookies.get(SESSION_COOKIE)):
+        return RedirectResponse(url="/", status_code=303)
+    return _serve_page("login.html", request, require_login=False)
+
+
+class LoginRequest(BaseModel):
+    password: str = Field(..., min_length=1, max_length=1024)
+
+
+# Login attempts: max 5 per 5 minutes per client IP
+login_attempt_store = defaultdict(list)
+LOGIN_ATTEMPTS = 5
+LOGIN_WINDOW = 300
+
+
+@app.get("/api/auth/status", tags=["Auth"])
+async def auth_status(request: Request):
+    """Whether this browser is logged in and whether a password is configured."""
+    return {
+        "authenticated": session_valid(request.cookies.get(SESSION_COOKIE)),
+        "password_set": bool(CONFIG.get("dashboard_password_hash")),
+    }
+
+
+@app.post("/api/auth/login", tags=["Auth"])
+async def auth_login(body: LoginRequest, request: Request):
+    """Log in with the dashboard password and receive a session cookie."""
+    if not _same_origin(request):
+        raise HTTPException(status_code=403, detail="Cross-origin request refused")
+    stored = CONFIG.get("dashboard_password_hash")
+    if not stored:
+        raise HTTPException(
+            status_code=503,
+            detail="No dashboard password set. On the monitor run: "
+            "sudo /opt/pihole-monitor/venv/bin/python /opt/pihole-monitor/monitor.py "
+            "--set-password",
+        )
+
+    client_ip = _get_client_ip(request)
+    now = time.time()
+    attempts = [t for t in login_attempt_store[client_ip] if now - t < LOGIN_WINDOW]
+    login_attempt_store[client_ip] = attempts
+    if len(attempts) >= LOGIN_ATTEMPTS:
+        logger.warning(f"Too many login attempts from {client_ip}")
+        raise HTTPException(
+            status_code=429, detail="Too many login attempts. Try again in 5 minutes."
+        )
+
+    ok = await asyncio.to_thread(verify_dashboard_password, body.password, stored)
+    if not ok:
+        attempts.append(now)
+        logger.warning(f"Failed dashboard login from {client_ip}")
+        raise HTTPException(status_code=401, detail="Wrong password")
+
+    login_attempt_store.pop(client_ip, None)
+    logger.info(f"Dashboard login from {client_ip}")
+    response = JSONResponse({"authenticated": True})
+    response.set_cookie(
+        SESSION_COOKIE,
+        create_session(),
+        max_age=SESSION_TTL_SECONDS,
+        httponly=True,
+        samesite="strict",
+        secure=_request_is_https(request),
+        path="/",
     )
-    html_content = html_content.replace("</head>", f"{meta_tags}\n</head>", 1)
-    return HTMLResponse(content=html_content)
+    return response
+
+
+@app.post("/api/auth/logout", tags=["Auth"])
+async def auth_logout(request: Request):
+    """End the session of this browser."""
+    end_session(request.cookies.get(SESSION_COOKIE))
+    response = JSONResponse({"authenticated": False})
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    return response
 
 
 @app.get(
@@ -1243,13 +1364,8 @@ async def serve_settings():
     dependencies=[Depends(verify_api_key)],
 )
 async def get_client_config():
-    """
-    Get client configuration for the dashboard UI.
-
-    Requires valid API key. The key is injected server-side via meta tags
-    so this endpoint is only used as a fallback / verification.
-    """
-    return {"api_key": CONFIG["api_key"], "version": read_version_string()}
+    """Client configuration for the dashboard UI (no secrets)."""
+    return {"version": read_version_string()}
 
 
 @app.get("/api/version", response_model=VersionResponse, tags=["System"])
@@ -1417,12 +1533,150 @@ def _is_newer_version(latest: str, current: str) -> bool:
         return False
 
 
+# ============================================================================
+# One-click update (dashboard button)
+# ============================================================================
+# The monitor runs unprivileged and cannot update anything itself. Starting an
+# update only writes a small request file; the root service
+# pihole-sentinel-update (dashboard/sentinel_rollout.py, triggered by a systemd
+# path unit) verifies the signed release and updates the nodes one at a time
+# and then this monitor. Progress comes back through a root-owned JSON file.
+
+UPDATE_REQUEST_FILE = os.getenv("UPDATE_REQUEST_FILE", "/opt/pihole-monitor/update/request")
+UPDATE_PROGRESS_FILE = os.getenv("UPDATE_PROGRESS_FILE", "/var/lib/pihole-sentinel/rollout.json")
+UPDATER_SCRIPT = os.getenv("UPDATER_SCRIPT", "/usr/local/lib/pihole-sentinel/sentinel_rollout.py")
+RELEASE_PUBKEY = os.getenv("RELEASE_PUBKEY", "/etc/pihole-sentinel/release-signing.pub")
+_UPDATE_VERSION_RE = re.compile(r"^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$")
+# A rollout that has not written progress for this long is considered dead
+_UPDATE_STALE_SECONDS = 60 * 60
+
+
+class UpdateStartRequest(BaseModel):
+    password: str = Field(..., min_length=1, max_length=1024)
+    action: str = Field("update", pattern="^(update|rollback)$")
+
+
+def _updater_installed() -> bool:
+    return os.path.isfile(UPDATER_SCRIPT) and os.path.isfile(RELEASE_PUBKEY)
+
+
+def _read_update_progress() -> Optional[dict]:
+    try:
+        with open(UPDATE_PROGRESS_FILE, "r") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _update_running(progress: Optional[dict]) -> bool:
+    if os.path.exists(UPDATE_REQUEST_FILE):
+        return True
+    if not progress or progress.get("state") != "running":
+        return False
+    try:
+        age = time.time() - os.path.getmtime(UPDATE_PROGRESS_FILE)
+    except OSError:
+        return False
+    return age < _UPDATE_STALE_SECONDS
+
+
+def _write_update_request(payload: dict) -> None:
+    """Atomically drop the request for the root updater."""
+    directory = os.path.dirname(UPDATE_REQUEST_FILE)
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".request.")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(payload, f)
+        os.replace(tmp, UPDATE_REQUEST_FILE)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+@app.get("/api/update/status", tags=["System"])
+async def get_update_status(api_key: str = Depends(verify_api_key)):
+    """State of the one-click updater and of the last rollout."""
+    progress = _read_update_progress()
+    return {
+        "available": _updater_installed(),
+        "running": _update_running(progress),
+        "current_version": read_version_string(),
+        "latest_version": _update_cache.get("latest_version"),
+        "progress": progress,
+    }
+
+
+@app.post("/api/update/start", tags=["System"])
+async def start_update(
+    body: UpdateStartRequest,
+    request: Request,
+    auth: str = Depends(verify_api_key),
+):
+    """Start the verified update (or a rollback) of the monitor and all nodes.
+
+    Only a logged-in dashboard session can do this (not the API key), and the
+    dashboard password must be entered again. Only the latest release that
+    GitHub reported, and only when it is newer than this monitor, can be
+    requested; the root updater checks its signature before installing it.
+    """
+    if auth != "session":
+        raise HTTPException(status_code=403, detail="Updates can only be started from the dashboard")
+    if not _updater_installed():
+        raise HTTPException(
+            status_code=503,
+            detail="The updater is not installed on this monitor. Run the installer "
+            "once with this version to enable one-click updates.",
+        )
+
+    client_ip = _get_client_ip(request)
+    now = time.time()
+    attempts = [t for t in login_attempt_store[client_ip] if now - t < LOGIN_WINDOW]
+    login_attempt_store[client_ip] = attempts
+    if len(attempts) >= LOGIN_ATTEMPTS:
+        raise HTTPException(status_code=429, detail="Too many attempts. Try again in 5 minutes.")
+    stored = CONFIG.get("dashboard_password_hash") or ""
+    ok = bool(stored) and await asyncio.to_thread(verify_dashboard_password, body.password, stored)
+    if not ok:
+        attempts.append(now)
+        logger.warning(f"Wrong password for update request from {client_ip}")
+        raise HTTPException(status_code=401, detail="Wrong password")
+
+    if _update_running(_read_update_progress()):
+        raise HTTPException(status_code=409, detail="An update is already running")
+
+    if body.action == "rollback":
+        payload = {"action": "rollback"}
+        message = f"Rollback of all components requested from the dashboard ({client_ip})"
+    else:
+        latest = _update_cache.get("latest_version") or ""
+        current = read_version_string()
+        if not _UPDATE_VERSION_RE.match(latest) or not _is_newer_version(latest, current):
+            raise HTTPException(status_code=409, detail="No newer release available")
+        payload = {"action": "update", "version": latest}
+        message = f"Update from {current} to {latest} requested from the dashboard " f"({client_ip})"
+
+    try:
+        _write_update_request(payload)
+    except OSError as e:
+        logger.error(f"Could not write the update request: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Could not start the update")
+    logger.info(message)
+    await log_event("info", message)
+    return {"started": True, **payload}
+
+
 async def init_db():
     """Initialize SQLite database with N-node normalized schema
 
     Supports migration from old 2-node schema to new normalized schema.
     - New schema: poll_cycles + node_status (normalized, extensible)
-    - Old schema: status_history (2-node hardcoded, kept for backward compat)
+    - Old schema: status_history (2-node hardcoded). No longer written; kept
+      only as the migration source and emptied by the retention cleanup.
     """
     async with aiosqlite.connect(CONFIG["db_path"]) as db:
         # Check if we need to migrate from old schema
@@ -2614,6 +2868,8 @@ async def monitor_loop():
             notification_state["active_issues"]["fault"] = (
                 all_offline or all_pihole_down
             )
+            # Repeat notifications while a failover or fault is still active
+            await check_and_send_reminders()
 
             dhcp_leases = 0
             if current_master is not None:
@@ -2648,41 +2904,6 @@ async def monitor_loop():
                             (
                                 bool(node_state.get("dhcp"))
                                 if node_state.get("dhcp") is not None
-                                else False
-                            ),
-                        ),
-                    )
-
-                legacy_primary = node_states[0] if node_states else None
-                legacy_secondary = (
-                    node_states[1] if len(node_states) > 1 else legacy_primary
-                )
-                if legacy_primary and legacy_secondary:
-                    await db.execute(
-                        """
-                        INSERT INTO status_history (primary_state, secondary_state, primary_has_vip, secondary_has_vip, primary_online, secondary_online, primary_pihole, secondary_pihole, primary_dns, secondary_dns, dhcp_leases, primary_dhcp, secondary_dhcp)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                        (
-                            legacy_primary["state"],
-                            legacy_secondary["state"],
-                            legacy_primary["has_vip"],
-                            legacy_secondary["has_vip"],
-                            legacy_primary["online"],
-                            legacy_secondary["online"],
-                            legacy_primary["pihole"],
-                            legacy_secondary["pihole"],
-                            legacy_primary["dns"],
-                            legacy_secondary["dns"],
-                            dhcp_leases,
-                            (
-                                bool(legacy_primary.get("dhcp"))
-                                if legacy_primary.get("dhcp") is not None
-                                else False
-                            ),
-                            (
-                                bool(legacy_secondary.get("dhcp"))
-                                if legacy_secondary.get("dhcp") is not None
                                 else False
                             ),
                         ),
@@ -3325,89 +3546,9 @@ async def save_notification_settings(
             detail="Invalid ntfy server URL: only http/https to public hosts allowed",
         )
 
-    def escape_for_bash_config(value):
-        """Escape value for safe use in bash double-quoted string."""
-        if not value:
-            return ""
-        s = str(value)
-        # Reject control characters (newlines, carriage returns, etc.) to prevent
-        # bash config injection via line breaks
-        s = "".join(c for c in s if c >= " " or c == "\t")
-        # Escape backslashes first, then other special chars
-        escaped = s.replace("\\", "\\\\")
-        escaped = escaped.replace('"', '\\"')
-        escaped = escaped.replace("$", "\\$")
-        escaped = escaped.replace("`", "\\`")
-        escaped = escaped.replace("!", "\\!")
-        return escaped
-
     try:
         with _open_secure(config_path) as f:
             json.dump(merged_settings, f, indent=2)
-
-        # Also update the bash config file for keepalived scripts
-        bash_config = "/etc/pihole-sentinel/notify.conf"
-        os.makedirs(os.path.dirname(bash_config), exist_ok=True)
-
-        with _open_secure(bash_config) as f:
-            f.write("# Pi-hole Sentinel Notification Configuration\n")
-            f.write("# Auto-generated from web interface\n\n")
-
-            # Event settings
-            events = merged_settings.get("events", {})
-            f.write("# Notification Event Controls\n")
-            f.write(
-                f"NOTIFY_FAILOVER=\"{'true' if events.get('failover', True) else 'false'}\"\n"
-            )
-            f.write(
-                f"NOTIFY_RECOVERY=\"{'true' if events.get('recovery', True) else 'false'}\"\n"
-            )
-            f.write(
-                f"NOTIFY_FAULT=\"{'true' if events.get('fault', True) else 'false'}\"\n"
-            )
-            f.write(
-                f"NOTIFY_STARTUP=\"{'true' if events.get('startup', False) else 'false'}\"\n\n"
-            )
-
-            # Service credentials - escape all values for bash safety
-            if merged_settings.get("telegram", {}).get("enabled"):
-                f.write("# Telegram\n")
-                f.write(
-                    f"TELEGRAM_BOT_TOKEN=\"{escape_for_bash_config(merged_settings['telegram'].get('bot_token', ''))}\"\n"
-                )
-                f.write(
-                    f"TELEGRAM_CHAT_ID=\"{escape_for_bash_config(merged_settings['telegram'].get('chat_id', ''))}\"\n\n"
-                )
-
-            if merged_settings.get("discord", {}).get("enabled"):
-                f.write("# Discord\n")
-                f.write(
-                    f"DISCORD_WEBHOOK_URL=\"{escape_for_bash_config(merged_settings['discord'].get('webhook_url', ''))}\"\n\n"
-                )
-
-            if merged_settings.get("pushover", {}).get("enabled"):
-                f.write("# Pushover\n")
-                f.write(
-                    f"PUSHOVER_USER_KEY=\"{escape_for_bash_config(merged_settings['pushover'].get('user_key', ''))}\"\n"
-                )
-                f.write(
-                    f"PUSHOVER_APP_TOKEN=\"{escape_for_bash_config(merged_settings['pushover'].get('app_token', ''))}\"\n\n"
-                )
-
-            if merged_settings.get("ntfy", {}).get("enabled"):
-                f.write("# Ntfy\n")
-                f.write(
-                    f"NTFY_TOPIC=\"{escape_for_bash_config(merged_settings['ntfy'].get('topic', ''))}\"\n"
-                )
-                f.write(
-                    f"NTFY_SERVER=\"{escape_for_bash_config(merged_settings['ntfy'].get('server', 'https://ntfy.sh'))}\"\n\n"
-                )
-
-            if merged_settings.get("webhook", {}).get("enabled"):
-                f.write("# Custom Webhook\n")
-                f.write(
-                    f"CUSTOM_WEBHOOK_URL=\"{escape_for_bash_config(merged_settings['webhook'].get('url', ''))}\"\n\n"
-                )
 
         return {"status": "success", "message": "Settings saved successfully"}
 
@@ -3517,13 +3658,21 @@ _DHCP_PUSH_RETRY_SECONDS: int = 300
 # file is missing, and appends DHCP_ENABLED when the key is absent — a plain
 # ``sed -i`` would silently succeed without changing anything in that case,
 # and keepalived_notify.sh treats a missing DHCP_ENABLED as "true".
-_DHCP_PUSH_COMMAND = (
-    "f=/etc/keepalived/.env; "
-    'test -f "$f" || exit 3; '
-    "if grep -q '^DHCP_ENABLED=' \"$f\"; then "
-    "sed -i 's/^DHCP_ENABLED=.*/DHCP_ENABLED={val}/' \"$f\"; "
-    "else printf '%s\\n' 'DHCP_ENABLED={val}' >> \"$f\"; fi"
-)
+# The monitor's SSH key is restricted on every node (authorized_keys
+# "restrict,from=...,command=/usr/local/bin/sentinel-monitor-cmd"), so the only
+# thing it can do there is this one action. On older nodes without the forced
+# command the same string runs the script directly.
+_DHCP_PUSH_COMMAND = "/usr/local/bin/sentinel-monitor-cmd set-dhcp {val}"
+
+# Exit codes of sentinel-monitor-cmd (and the shell) with a fix for the user
+_DHCP_PUSH_ERRORS = {
+    1: "sudo refused: the node's SSH user needs the sudoers rule the installer "
+    "writes (/etc/sudoers.d/pihole-sentinel-monitor). Re-run the installer.",
+    2: "command refused by the node. Re-run the installer to update the node scripts.",
+    3: "/etc/keepalived/.env does not exist on the node",
+    127: "/usr/local/bin/sentinel-monitor-cmd is missing on the node. "
+    "Re-run the installer to update the node scripts.",
+}
 
 
 def _ssh_key_available() -> bool:
@@ -3621,9 +3770,9 @@ async def _push_dhcp_config(enabled: bool, only_ips: Optional[set] = None) -> bo
             if proc.returncode == 0:
                 logger.info(f"DHCP config pushed to {ip}: DHCP_ENABLED={dhcp_val}")
                 return True
-            if proc.returncode == 3:
+            if proc.returncode in _DHCP_PUSH_ERRORS:
                 logger.error(
-                    f"SSH push to {ip} failed: /etc/keepalived/.env does not exist"
+                    f"SSH push to {ip} failed: {_DHCP_PUSH_ERRORS[proc.returncode]}"
                 )
                 return False
             logger.error(
@@ -4555,9 +4704,71 @@ async def cancel_snooze(api_key: str = Depends(verify_api_key)):
         )
 
 
+def set_dashboard_password_cli(env_path: str) -> int:
+    """Interactively set DASHBOARD_PASSWORD_HASH in the monitor .env file."""
+    import getpass
+
+    password = getpass.getpass("New dashboard password (min. 8 characters): ")
+    if len(password) < 8:
+        logger.error("Password too short (minimum 8 characters)")
+        return 1
+    if getpass.getpass("Repeat password: ") != password:
+        logger.error("Passwords do not match")
+        return 1
+    line = f"DASHBOARD_PASSWORD_HASH={hash_dashboard_password(password)}\n"
+    try:
+        with open(env_path, "r") as f:
+            lines = [
+                existing
+                for existing in f.readlines()
+                if not existing.startswith("DASHBOARD_PASSWORD_HASH=")
+            ]
+    except FileNotFoundError:
+        lines = []
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
+    lines.append(line)
+    fd = os.open(env_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.writelines(lines)
+    logger.info(
+        f"Dashboard password saved in {env_path}. "
+        "Restart the monitor: systemctl restart pihole-monitor"
+    )
+    return 0
+
+
 if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Pi-hole Sentinel monitor")
+    parser.add_argument(
+        "--set-password",
+        action="store_true",
+        help="set the dashboard password in the .env file and exit",
+    )
+    parser.add_argument(
+        "--env-file",
+        default="/opt/pihole-monitor/.env",
+        help="path of the monitor .env file (default: %(default)s)",
+    )
+    args = parser.parse_args()
+    if args.set_password:
+        sys.exit(set_dashboard_password_cli(args.env_file))
+
     # Validate configuration at startup
     _validate_config()
+    if not CONFIG["dashboard_password_hash"]:
+        logger.warning(
+            "No dashboard password set: the dashboard cannot be opened. Run: "
+            "sudo /opt/pihole-monitor/venv/bin/python /opt/pihole-monitor/monitor.py "
+            "--set-password"
+        )
+    if DEBUG_MODE:
+        logger.warning(
+            "DEBUG_MODE is on: node outages can be simulated from the dashboard. "
+            "Turn it off in production."
+        )
 
     if not os.path.exists(os.path.dirname(CONFIG["db_path"])):
         os.makedirs(os.path.dirname(CONFIG["db_path"]))

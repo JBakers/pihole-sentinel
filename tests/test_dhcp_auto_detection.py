@@ -315,12 +315,11 @@ class TestPushDhcpConfig:
         with patch('asyncio.create_subprocess_exec', side_effect=capture_exec):
             await monitor._push_dhcp_config(False)
 
-        # Both calls should contain the sed command with DHCP_ENABLED=false
+        # Both calls should ask the node's restricted command for DHCP off
         assert len(calls) == 2
         for call_args in calls:
-            # The sed command is the last positional arg
-            sed_cmd = call_args[-1]
-            assert "DHCP_ENABLED=false" in sed_cmd
+            # The remote command is the last positional arg
+            assert call_args[-1] == "/usr/local/bin/sentinel-monitor-cmd set-dhcp false"
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -396,12 +395,9 @@ class TestMultiNodePush:
         assert monitor._dhcp_push_pending == {}
 
     @pytest.mark.asyncio
-    async def test_remote_command_appends_missing_key(self, ssh_ready):
+    async def test_remote_command_uses_restricted_script(self, ssh_ready):
         cmd = ssh_ready._DHCP_PUSH_COMMAND.format(val="false")
-        assert "test -f" in cmd
-        assert "grep -q '^DHCP_ENABLED='" in cmd
-        assert ">> \"$f\"" in cmd
-        assert cmd.count("DHCP_ENABLED=false") == 2
+        assert cmd == "/usr/local/bin/sentinel-monitor-cmd set-dhcp false"
 
     @pytest.mark.asyncio
     async def test_partial_failure_queues_failed_node(self, ssh_ready):

@@ -1,3 +1,154 @@
+## [0.30.0] - 2026-11-28
+
+One-click update: the green "new version available" banner in the dashboard
+gets an **Update all** button that updates the monitor and every Pi-hole node,
+without giving up the access hardening of 0.28.0.
+
+### New
+
+- **Update all** button in the update banner. After the dashboard password is
+  entered again, the monitor verifies the release and then updates the nodes
+  one at a time (nodes without the VIP first, the VIP holder last) and finally
+  itself. The banner shows the progress of every node and of the monitor.
+- **Roll back** button after an update: every node and the monitor return to
+  the files they had before the last update.
+- `sentinel-update` on every node (`apply X.Y.Z`, `status`, `rollback`):
+  downloads and verifies the release itself, replaces only the Sentinel
+  scripts in `/usr/local/bin`, keeps a backup, runs the health check and rolls
+  back automatically when it fails. Keepalived is not restarted, so the VIP
+  stays put.
+- Root updater on the monitor (`pihole-sentinel-update.service`, started by a
+  systemd path unit, `dashboard/sentinel_rollout.py`): verifies the release,
+  checks all nodes first, stops at the first failure, checks after each node
+  that some node still holds the VIP, and restores the monitor when the new
+  version does not come up.
+- `GET /api/update/status` and `POST /api/update/start`.
+- `docs/maintenance/updating.md`.
+
+### Security
+
+- Releases are signed: `release.yml` publishes `SHA256SUMS` and
+  `SHA256SUMS.minisig` (minisign, secret `MINISIGN_SECRET_KEY`). The trusted
+  comment binds the signature to the version. The public key is
+  `keys/release-signing.pub` and is installed on the monitor and every node.
+  Nothing is installed without a valid signature, a matching checksum and a
+  version newer than the installed one. The release job fails without the
+  secret instead of publishing an unsigned release.
+- The dashboard process stays unprivileged: it only writes a request file;
+  the root updater validates it (no symlinks, size limit, strict version).
+- Only a logged-in session plus the password can start an update; the API key
+  cannot. Wrong passwords count towards the login rate limit.
+- The monitor still cannot push files or commands to the nodes. Its restricted
+  key gains only `update X.Y.Z`, `update-status` and `update-rollback`; the
+  node runs `sentinel-update` with an empty environment. The sudoers rule for
+  non-root SSH users is extended to exactly these actions.
+- SSH from the root updater to the nodes runs as `pihole-monitor`.
+- Documented trade-offs: the signing key lives in GitHub Actions secrets, and
+  Python packages from PyPI are not covered by the release signature.
+
+### Improved
+
+- The installer installs `minisign` (and `curl`) on all hosts, the node
+  updater, the signing key, `/etc/pihole-sentinel/node-version`, and the
+  updater service and path unit on the monitor. Uninstall removes them again.
+
+### Upgrade notes
+
+- Install 0.30.0 once with the installer; versions before it have no updater.
+  Every later release can be installed with the button.
+- Hosts need HTTPS access to github.com to download releases.
+
+## [0.29.0] - 2026-11-28
+
+Cleanup release: removes code, scripts and files that nothing uses any more,
+and fixes problems found while checking them.
+
+### Security
+
+- The monitor no longer writes a second copy of all notification secrets
+  (bot tokens, webhook URLs) to `/etc/pihole-sentinel/notify.conf`. Only
+  `notify.sh` read that file, and nothing ran `notify.sh`. The installer
+  deletes the old file on the monitor host.
+- The monitor service can no longer write to `/etc/pihole-sentinel`. The
+  installer used to make that directory owned by `pihole-monitor`; when the
+  monitor runs on a Pi-hole node, the same directory holds `sync.conf`, which
+  root's sync job reads. It is now `root:root` and removed from the unit's
+  `ReadWritePaths`.
+
+### Fixed
+
+- `pisen` crashed on every command with `NameError: name 'Path' is not
+  defined` (missing import since April 2026). `pisen dashboard` now also
+  explains the login.
+- Reminder notifications ("Repeat Interval" in Settings) were never sent: the
+  check existed but was never called from the polling loop.
+
+### Removed
+
+- `keepalived/scripts/notify.sh` and `keepalived/notify.conf.example`. The
+  monitor sends all notifications itself.
+- `keepalived/pihole1/` and `keepalived/pihole2/` config templates. The
+  installer generates these files and never used the templates.
+- The archived container proof of concept (`docker/sentinel-node/`,
+  `docker/sentinel-installer/`, `docker-compose.poc.yml`, `make poc*`). It is
+  preserved in the tag `archive/container-architecture-poc-2026-08-31`.
+- The legacy `status_history` table is no longer written on every poll (it was
+  never read). Old rows remain for migration and age out through the normal
+  retention cleanup.
+- Unused exception classes and request models in `monitor.py`.
+- `.github/scripts/test-failover.sh`, `test-dashboard.sh`, `nightly-tests.sh`
+  and `generate-test-summary.sh`: not used by CI or the Makefile, and
+  `test-dashboard.sh` took the API key as a command-line argument.
+- `dashboard/.env.test` (unused, tracked despite `.gitignore`).
+- `tests/test_error_handling.py` and four other placeholder tests that only
+  contained `pass` and tested nothing.
+
+### Documentation
+
+- `CLAUDE.md` codebase map, monitor functions and database schema match the
+  code. `docs/development/testing.md` lists the real test files and coverage.
+
+## [0.28.0] - 2026-11-28
+
+### Security
+
+- **Dashboard login.** The dashboard and settings page now need a password.
+  Logging in sets an HttpOnly, `SameSite=Strict` session cookie (7 days,
+  `Secure` over HTTPS). The password is stored only as a scrypt hash
+  (`DASHBOARD_PASSWORD_HASH`), failed logins are limited to 5 per 5 minutes
+  per IP, and writes with the cookie must come from the same origin.
+- **The API key is no longer sent to the browser.** Before, anyone who could
+  open the dashboard got the key from the HTML. `/api/client-config` now
+  returns only the version. Scripts and `pisen` keep using `X-API-Key`.
+- `/api/docs`, `/api/redoc` and `/api/openapi.json` need a login or the API key.
+- **Restricted monitor SSH key.** The monitor gets its own key
+  (`id_pihole_sentinel_monitor`). Each Pi-hole accepts it only from the
+  monitor's IP and only for `/usr/local/bin/sentinel-monitor-cmd set-dhcp
+  true|false` (`restrict,from=...,command=...`). Before, the monitor held the
+  installer's key with full SSH access to every node. Non-root SSH users get
+  a sudoers rule for exactly that command.
+- Node-to-node sync keys are accepted only from the other node's IP, without
+  port, agent or X11 forwarding.
+
+### New
+
+- `dashboard/login.html` and `/api/auth/login`, `/api/auth/logout`,
+  `/api/auth/status`. Log out from the dashboard header or settings page.
+- The installer asks for a dashboard password (minimum 8 characters) and
+  offers to keep an existing one on a reinstall.
+- `monitor.py --set-password [--env-file PATH]` sets or changes the password.
+- `keepalived/scripts/sentinel-monitor-cmd.sh`, installed on every node.
+
+### Changed
+
+- **Upgrade note:** run the installer again for all nodes and the monitor.
+  Until a dashboard password is set, the login page shows how to set one.
+  Scripts that call the API with `X-API-Key` keep working.
+
+### Documentation
+
+- README, quick start and API docs describe the login and the restricted key.
+
 ## [0.27.3] - 2026-11-28
 
 ### Security

@@ -806,6 +806,7 @@
             <div style="display:flex; gap:10px; align-items:center;">
                 <button type="button" class="back-btn" onclick="openTemplatesModal()">📝 Templates</button>
                 <a href="/" class="back-btn">← Back to Dashboard</a>
+                <button type="button" class="back-btn" onclick="logout()">Log out</button>
             </div>
         </div>
 
@@ -1155,12 +1156,11 @@ Monitoring {primary} and {secondary}</textarea>
     </div>
 
     <script>
-        // A reinstall can rotate the API key that is injected into this page at
-        // load time, which makes every API call fail with 403. Reload once (at
-        // most every 60 s) so the page picks up the current key.
-        (function installStaleKeyReload() {
+        // The dashboard authenticates with an HttpOnly session cookie. When the
+        // session has expired (or the monitor restarted), API calls answer 401:
+        // send the browser to the login page instead of failing silently.
+        (function redirectToLoginOnAuthError() {
             const originalFetch = window.fetch.bind(window);
-            const GUARD_KEY = 'sentinel-stale-key-reload';
             const AUTH_ERRORS = ['Invalid API key', 'Not authenticated'];
             window.fetch = async function (...args) {
                 const response = await originalFetch(...args);
@@ -1168,21 +1168,24 @@ Monitoring {primary} and {secondary}</textarea>
                 try {
                     const body = await response.clone().json();
                     const detail = String(body.details || body.detail || '');
-                    if (!AUTH_ERRORS.includes(detail)) return response;
-                    const last = Number(sessionStorage.getItem(GUARD_KEY)) || 0;
-                    if (Date.now() - last > 60000) {
-                        // Only reload when the guard could be stored, to rule out reload loops
-                        sessionStorage.setItem(GUARD_KEY, String(Date.now()));
-                        window.location.reload();
+                    if (AUTH_ERRORS.includes(detail)) {
+                        window.location.href = '/login';
                     }
                 } catch (e) {
-                    // Non-JSON body or storage unavailable: leave the response as is
+                    // Non-JSON body: leave the response as is
                 }
                 return response;
             };
         })();
+
+        async function logout() {
+            try {
+                await fetch('/api/auth/logout', { method: 'POST' });
+            } finally {
+                window.location.href = '/login';
+            }
+        }
         const API_BASE = window.location.origin;
-        let API_KEY = null;
         let clientConfig = null;
         function updateVersionDisplay(version) {
             if (!version) return;
@@ -1196,7 +1199,7 @@ Monitoring {primary} and {secondary}</textarea>
 
         async function loadVersionFallback() {
             try {
-                const headers = API_KEY ? { 'X-API-Key': API_KEY } : {};
+                const headers = {};
                 const response = await fetch(`${API_BASE}/api/version`, { headers });
                 if (response.ok) {
                     const data = await response.json();
@@ -1212,35 +1215,12 @@ Monitoring {primary} and {secondary}</textarea>
 
         async function loadClientConfig() {
             if (clientConfig) return clientConfig;
-            // Read API key and version from server-injected meta tags
-            const apiKeyMeta = document.querySelector('meta[name="api-key"]');
+            // Version is injected server-side; authentication uses the session cookie
             const versionMeta = document.querySelector('meta[name="app-version"]');
-            if (apiKeyMeta && apiKeyMeta.content) {
-                clientConfig = {
-                    api_key: apiKeyMeta.content,
-                    version: versionMeta ? versionMeta.content : null
-                };
-                API_KEY = clientConfig.api_key;
-                if (clientConfig.version) updateVersionDisplay(clientConfig.version);
-                else await loadVersionFallback();
-                return clientConfig;
-            }
-            // Fallback: try authenticated endpoint
-            try {
-                const response = await fetch(`${API_BASE}/api/client-config`, {
-                    headers: API_KEY ? { 'X-API-Key': API_KEY } : {}
-                });
-                if (!response.ok) throw new Error(`HTTP ${response.status}`);
-                clientConfig = await response.json();
-                API_KEY = clientConfig.api_key || null;
-                updateVersionDisplay(clientConfig.version);
-                if (!clientConfig.version) await loadVersionFallback();
-                return clientConfig;
-            } catch (error) {
-                console.error('Failed to load client config:', error);
-                await loadVersionFallback();
-                return null;
-            }
+            clientConfig = { version: versionMeta ? versionMeta.content : null };
+            if (clientConfig.version) updateVersionDisplay(clientConfig.version);
+            else await loadVersionFallback();
+            return clientConfig;
         }
 
 
@@ -1281,9 +1261,7 @@ Monitoring {primary} and {secondary}</textarea>
         async function loadSettings() {
             try {
                 const response = await fetch(`${API_BASE}/api/notifications/settings`, {
-                    headers: {
-                        'X-API-Key': API_KEY
-                    }
+                    headers: {}
                 });
                 if (response.ok) {
                     const settings = await response.json();
@@ -1395,7 +1373,6 @@ Monitoring {primary} and {secondary}</textarea>
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
-                        'X-API-Key': API_KEY
                     },
                     body: JSON.stringify(formData)
                 });
@@ -1413,7 +1390,6 @@ Monitoring {primary} and {secondary}</textarea>
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
-                        'X-API-Key': API_KEY
                     },
                     body: JSON.stringify({ service })
                 });
@@ -1499,7 +1475,6 @@ Monitoring {primary} and {secondary}</textarea>
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
-                        'X-API-Key': API_KEY
                     },
                     body: JSON.stringify(data)
                 });
@@ -1590,7 +1565,6 @@ Monitoring {primary} and {secondary}</textarea>
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
-                        'X-API-Key': API_KEY
                     },
                     body: JSON.stringify(formData)
                 });
@@ -1606,7 +1580,6 @@ Monitoring {primary} and {secondary}</textarea>
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
-                        'X-API-Key': API_KEY
                     },
                     body: JSON.stringify({ template_type: templateType })
                 });
@@ -1642,7 +1615,6 @@ Monitoring {primary} and {secondary}</textarea>
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
-                        'X-API-Key': API_KEY
                     },
                     body: JSON.stringify(formData)
                 });
@@ -1659,7 +1631,6 @@ Monitoring {primary} and {secondary}</textarea>
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
-                        'X-API-Key': API_KEY
                     },
                     body: JSON.stringify({ template_type: templateType })
                 });
@@ -1682,10 +1653,6 @@ Monitoring {primary} and {secondary}</textarea>
         async function initializeSettings() {
             await loadClientConfig();
 
-            if (!API_KEY) {
-                console.error('Missing API key; settings requests are disabled.');
-                return;
-            }
 
             loadSettings();
             loadSnoozeStatus();
@@ -1695,7 +1662,7 @@ Monitoring {primary} and {secondary}</textarea>
         async function loadSnoozeStatus() {
             try {
                 const response = await fetch(`${API_BASE}/api/notifications/snooze`, {
-                    headers: { 'X-API-Key': API_KEY }
+                    headers: {}
                 });
                 if (response.ok) {
                     const data = await response.json();
@@ -1728,7 +1695,6 @@ Monitoring {primary} and {secondary}</textarea>
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
-                        'X-API-Key': API_KEY
                     },
                     body: JSON.stringify({ duration: minutes })
                 });
@@ -1750,7 +1716,7 @@ Monitoring {primary} and {secondary}</textarea>
             try {
                 const response = await fetch(`${API_BASE}/api/notifications/snooze`, {
                     method: 'DELETE',
-                    headers: { 'X-API-Key': API_KEY }
+                    headers: {}
                 });
 
                 if (response.ok) {

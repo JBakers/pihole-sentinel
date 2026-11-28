@@ -25,8 +25,3 @@ echo "3/3 Running security scans..."
 echo ""
 
 echo "=== All Automated Tests Complete ==="
-echo ""
-echo "Note: Failover and dashboard tests require deployed environment."
-echo "Run manually with:"
-echo "  - ./test-failover.sh <VIP> <primary_ip> <secondary_ip>"
-echo "  - ./test-dashboard.sh <monitor_ip> <api_key>"

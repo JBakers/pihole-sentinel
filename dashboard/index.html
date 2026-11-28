@@ -525,6 +525,81 @@
             background: rgba(255, 255, 255, 0.3);
         }
 
+        button.update-btn {
+            border: none;
+            cursor: pointer;
+            font-size: 14px;
+        }
+
+        .update-progress {
+            width: 100%;
+            margin-top: 10px;
+            font-size: 14px;
+        }
+
+        .update-steps {
+            list-style: none;
+            margin: 8px 0 0 0;
+            padding: 0;
+        }
+
+        .update-steps li {
+            padding: 3px 0;
+        }
+
+        .update-form label {
+            display: block;
+            font-weight: 500;
+            margin: 12px 0 6px 0;
+        }
+
+        .update-form input[type="password"] {
+            width: 100%;
+            padding: 10px 12px;
+            border: 1px solid #cbd5e1;
+            border-radius: 8px;
+            font-size: 15px;
+            box-sizing: border-box;
+        }
+
+        .update-form .update-actions {
+            display: flex;
+            gap: 10px;
+            justify-content: flex-end;
+            margin-top: 16px;
+        }
+
+        .update-form .primary {
+            background: #059669;
+            color: white;
+            border: none;
+            padding: 10px 18px;
+            border-radius: 8px;
+            font-weight: 600;
+            cursor: pointer;
+        }
+
+        .update-form .secondary {
+            background: none;
+            border: 1px solid #cbd5e1;
+            padding: 10px 18px;
+            border-radius: 8px;
+            cursor: pointer;
+            color: inherit;
+        }
+
+        .update-form .update-error {
+            color: #dc2626;
+            margin-top: 10px;
+            min-height: 1em;
+        }
+
+        body.dark-mode .update-form input[type="password"] {
+            background: #0f172a;
+            color: #e2e8f0;
+            border-color: #334155;
+        }
+
         .update-dismiss {
             background: none;
             border: none;
@@ -1225,8 +1300,21 @@
             <span class="update-banner-text">
                 New version available: <strong id="update-version"></strong>
             </span>
+            <button id="update-all-btn" class="update-btn" style="display: none;" onclick="openUpdateModal('update')">Update all</button>
             <a id="update-link" href="#" target="_blank" class="update-btn">View Release</a>
-            <button class="update-dismiss" onclick="dismissUpdate()">✕</button>
+            <button id="update-dismiss-btn" class="update-dismiss" onclick="dismissUpdate()">✕</button>
+        </div>
+
+        <!-- Rollout progress (hidden unless an update ran or is running) -->
+        <div id="update-progress-banner" class="update-banner" style="display: none; flex-wrap: wrap;">
+            <span id="update-progress-icon">⏳</span>
+            <span class="update-banner-text" id="update-progress-title">Updating…</span>
+            <button id="update-rollback-btn" class="update-btn" style="display: none;" onclick="openUpdateModal('rollback')">Roll back</button>
+            <button class="update-dismiss" id="update-progress-close" style="display: none;" onclick="closeUpdateProgress()">✕</button>
+            <div class="update-progress">
+                <div id="update-progress-message"></div>
+                <ul class="update-steps" id="update-steps"></ul>
+            </div>
         </div>
 
         <!-- Test Mode Banner (visible only when debug override is active) -->
@@ -1286,6 +1374,15 @@
                             d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
                     </svg>
                 </a>
+                <button type="button" onclick="logout()" title="Log out" aria-label="Log out"
+                    style="display: flex; align-items: center; justify-content: center; width: 40px; height: 40px; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); border: none; border-radius: 50%; box-shadow: 0 4px 12px rgba(102, 126, 234, 0.2); cursor: pointer; flex-shrink: 0;">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"
+                        stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                        <polyline points="16 17 21 12 16 7" />
+                        <line x1="21" y1="12" x2="9" y2="12" />
+                    </svg>
+                </button>
             </div>
         </div>
 
@@ -1391,6 +1488,28 @@
             </div>
         </div>
 
+        <!-- Update confirmation modal -->
+        <div id="update-modal" class="modal-overlay" style="display: none;" onclick="closeUpdateModal(event)">
+            <div class="modal-content command-modal-content" style="max-width: 520px;" onclick="event.stopPropagation()">
+                <div class="modal-header">
+                    <h3 id="update-modal-title">Update all components</h3>
+                    <button class="modal-close" onclick="closeUpdateModal()">&times;</button>
+                </div>
+                <div class="modal-body">
+                    <form class="update-form" onsubmit="submitUpdate(event)">
+                        <p id="update-modal-text" class="section-description"></p>
+                        <label for="update-password">Dashboard password</label>
+                        <input type="password" id="update-password" autocomplete="current-password" required>
+                        <div class="update-error" id="update-error"></div>
+                        <div class="update-actions">
+                            <button type="button" class="secondary" onclick="closeUpdateModal()">Cancel</button>
+                            <button type="submit" class="primary" id="update-submit">Start</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </div>
+
         <!-- Command Output Modal -->
         <div id="command-modal" class="modal-overlay" style="display: none;" onclick="closeCommandModal(event)">
             <div class="modal-content command-modal-content" onclick="event.stopPropagation()">
@@ -1429,12 +1548,11 @@
     </button>
 
     <script>
-        // A reinstall can rotate the API key that is injected into this page at
-        // load time, which makes every API call fail with 403. Reload once (at
-        // most every 60 s) so the page picks up the current key.
-        (function installStaleKeyReload() {
+        // The dashboard authenticates with an HttpOnly session cookie. When the
+        // session has expired (or the monitor restarted), API calls answer 401:
+        // send the browser to the login page instead of failing silently.
+        (function redirectToLoginOnAuthError() {
             const originalFetch = window.fetch.bind(window);
-            const GUARD_KEY = 'sentinel-stale-key-reload';
             const AUTH_ERRORS = ['Invalid API key', 'Not authenticated'];
             window.fetch = async function (...args) {
                 const response = await originalFetch(...args);
@@ -1442,21 +1560,24 @@
                 try {
                     const body = await response.clone().json();
                     const detail = String(body.details || body.detail || '');
-                    if (!AUTH_ERRORS.includes(detail)) return response;
-                    const last = Number(sessionStorage.getItem(GUARD_KEY)) || 0;
-                    if (Date.now() - last > 60000) {
-                        // Only reload when the guard could be stored, to rule out reload loops
-                        sessionStorage.setItem(GUARD_KEY, String(Date.now()));
-                        window.location.reload();
+                    if (AUTH_ERRORS.includes(detail)) {
+                        window.location.href = '/login';
                     }
                 } catch (e) {
-                    // Non-JSON body or storage unavailable: leave the response as is
+                    // Non-JSON body: leave the response as is
                 }
                 return response;
             };
         })();
+
+        async function logout() {
+            try {
+                await fetch('/api/auth/logout', { method: 'POST' });
+            } finally {
+                window.location.href = '/login';
+            }
+        }
         // API Configuration - loaded at runtime
-        let API_KEY = null;
         const API_BASE = window.location.origin;
         let clientConfig = null;
         let chart = null;
@@ -1473,7 +1594,7 @@
 
         async function loadVersionFallback() {
             try {
-                const headers = API_KEY ? { 'X-API-Key': API_KEY } : {};
+                const headers = {};
                 const response = await fetch('/api/version', { headers });
                 if (response.ok) {
                     const data = await response.json();
@@ -1489,35 +1610,12 @@
 
         async function loadClientConfig() {
             if (clientConfig) return clientConfig;
-            // Read API key and version from server-injected meta tags (no open endpoint needed)
-            const apiKeyMeta = document.querySelector('meta[name="api-key"]');
+            // Version is injected server-side; authentication uses the session cookie
             const versionMeta = document.querySelector('meta[name="app-version"]');
-            if (apiKeyMeta && apiKeyMeta.content) {
-                clientConfig = {
-                    api_key: apiKeyMeta.content,
-                    version: versionMeta ? versionMeta.content : null
-                };
-                API_KEY = clientConfig.api_key;
-                if (clientConfig.version) updateVersionDisplay(clientConfig.version);
-                else await loadVersionFallback();
-                return clientConfig;
-            }
-            // Fallback: try authenticated endpoint (requires existing key)
-            try {
-                const response = await fetch(`${API_BASE}/api/client-config`, {
-                    headers: API_KEY ? { 'X-API-Key': API_KEY } : {}
-                });
-                if (!response.ok) throw new Error(`HTTP ${response.status}`);
-                clientConfig = await response.json();
-                API_KEY = clientConfig.api_key || null;
-                updateVersionDisplay(clientConfig.version);
-                if (!clientConfig.version) await loadVersionFallback();
-                return clientConfig;
-            } catch (error) {
-                console.error('Failed to load client config:', error);
-                await loadVersionFallback();
-                return null;
-            }
+            clientConfig = { version: versionMeta ? versionMeta.content : null };
+            if (clientConfig.version) updateVersionDisplay(clientConfig.version);
+            else await loadVersionFallback();
+            return clientConfig;
         }
 
 
@@ -1579,10 +1677,9 @@
 
         // Update notification functionality
         async function checkForUpdates() {
-            if (!API_KEY) return;
             try {
                 const response = await fetch(`${API_BASE}/api/check-update`, {
-                    headers: { 'X-API-Key': API_KEY }
+                    headers: {}
                 });
 
                 if (!response.ok) return;
@@ -1605,6 +1702,150 @@
             }
         }
 
+        // One-click update: confirmation, start and progress polling
+        let updateAction = 'update';
+        let updatePollTimer = null;
+        let updateSeenRunning = false;
+
+        function escapeText(value) {
+            const div = document.createElement('div');
+            div.textContent = value == null ? '' : String(value);
+            return div.innerHTML;
+        }
+
+        async function refreshUpdateState() {
+            try {
+                const resp = await fetch(`${API_BASE}/api/update/status`);
+                if (!resp.ok) return null;
+                const data = await resp.json();
+                document.getElementById('update-all-btn').style.display =
+                    data.available && !data.running ? 'inline-block' : 'none';
+                renderUpdateProgress(data);
+                return data;
+            } catch (error) {
+                // The monitor restarts at the end of an update
+                if (updateSeenRunning) {
+                    document.getElementById('update-progress-message').textContent =
+                        'Monitor is restarting…';
+                }
+                return null;
+            }
+        }
+
+        function renderUpdateProgress(data) {
+            const banner = document.getElementById('update-progress-banner');
+            const p = data.progress;
+            if (!p || (!data.running && !updateSeenRunning &&
+                       localStorage.getItem('pihole-sentinel-rollout-seen') === p.started_at)) {
+                banner.style.display = 'none';
+                return;
+            }
+            const icons = { pending: '○', running: '⏳', ok: '✅', failed: '❌', skipped: '–' };
+            const running = data.running;
+            const verb = p.action === 'rollback' ? 'Rollback' : `Update to v${p.target}`;
+            let title = `${verb} running…`;
+            let icon = '⏳';
+            if (!running && p.state === 'done') { title = `${verb} finished`; icon = '✅'; }
+            if (!running && p.state === 'failed') { title = `${verb} failed`; icon = '❌'; }
+            banner.style.background = !running && p.state === 'failed'
+                ? 'linear-gradient(135deg, #dc2626 0%, #b91c1c 100%)' : '';
+            document.getElementById('update-progress-icon').textContent = icon;
+            document.getElementById('update-progress-title').textContent = title;
+            document.getElementById('update-progress-message').textContent = p.message || '';
+            document.getElementById('update-steps').innerHTML = (p.steps || []).map(step =>
+                `<li>${icons[step.state] || '○'} ${escapeText(step.name)}` +
+                (step.message ? ` — ${escapeText(step.message)}` : '') + '</li>'
+            ).join('');
+            document.getElementById('update-progress-close').style.display = running ? 'none' : 'inline-block';
+            document.getElementById('update-rollback-btn').style.display =
+                !running && p.action === 'update' && data.available ? 'inline-block' : 'none';
+            banner.style.display = 'flex';
+
+            if (running) {
+                updateSeenRunning = true;
+                document.getElementById('update-banner').style.display = 'none';
+                startUpdatePolling();
+            } else if (updateSeenRunning) {
+                stopUpdatePolling();
+                updateSeenRunning = false;
+                if (p.state === 'done') {
+                    // Load the new dashboard code after a successful update
+                    setTimeout(() => window.location.reload(), 3000);
+                }
+            }
+        }
+
+        function startUpdatePolling() {
+            if (!updatePollTimer) updatePollTimer = setInterval(refreshUpdateState, 3000);
+        }
+
+        function stopUpdatePolling() {
+            clearInterval(updatePollTimer);
+            updatePollTimer = null;
+        }
+
+        function closeUpdateProgress() {
+            fetch(`${API_BASE}/api/update/status`).then(r => r.json()).then(d => {
+                if (d.progress) localStorage.setItem('pihole-sentinel-rollout-seen', d.progress.started_at);
+            }).catch(() => {});
+            document.getElementById('update-progress-banner').style.display = 'none';
+        }
+
+        function openUpdateModal(action) {
+            updateAction = action;
+            const version = document.getElementById('update-version').textContent;
+            document.getElementById('update-modal-title').textContent =
+                action === 'rollback' ? 'Roll back all components' : `Update all components to ${version}`;
+            document.getElementById('update-modal-text').textContent = action === 'rollback'
+                ? 'Every node and the monitor go back to the version they had before the last update. Nodes without the VIP go first.'
+                : 'The signed release is verified first. Then the Pi-hole nodes are updated one at a time (the node with the VIP last), and finally this monitor. A node that fails its health check restores itself and the update stops. Pi-hole itself is not updated. When the monitor restarts at the end you will need to log in again.';
+            document.getElementById('update-submit').textContent = action === 'rollback' ? 'Roll back' : 'Start update';
+            document.getElementById('update-error').textContent = '';
+            document.getElementById('update-password').value = '';
+            document.getElementById('update-modal').style.display = 'flex';
+            document.getElementById('update-password').focus();
+        }
+
+        function closeUpdateModal() {
+            // Clicks inside the dialog stop propagating, so any call here closes it
+            document.getElementById('update-password').value = '';
+            document.getElementById('update-modal').style.display = 'none';
+        }
+
+        async function submitUpdate(event) {
+            event.preventDefault();
+            const submit = document.getElementById('update-submit');
+            const errorBox = document.getElementById('update-error');
+            const passwordInput = document.getElementById('update-password');
+            submit.disabled = true;
+            errorBox.textContent = '';
+            try {
+                const resp = await fetch(`${API_BASE}/api/update/start`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ password: passwordInput.value, action: updateAction })
+                });
+                passwordInput.value = '';
+                if (!resp.ok) {
+                    let detail = `Error ${resp.status}`;
+                    try {
+                        const body = await resp.json();
+                        detail = body.details || body.detail || detail;
+                    } catch (_) {}
+                    errorBox.textContent = detail;
+                    return;
+                }
+                document.getElementById('update-modal').style.display = 'none';
+                updateSeenRunning = true;
+                startUpdatePolling();
+                refreshUpdateState();
+            } catch (error) {
+                errorBox.textContent = 'Could not reach the monitor';
+            } finally {
+                submit.disabled = false;
+            }
+        }
+
         function dismissUpdate() {
             const version = document.getElementById('update-version').textContent.replace('v', '');
             localStorage.setItem('pihole-sentinel-update-dismissed', version);
@@ -1614,16 +1855,14 @@
         async function fetchStatus() {
             try {
                 const response = await fetch(`${API_BASE}/api/status`, {
-                    headers: {
-                        'X-API-Key': API_KEY
-                    }
+                    headers: {}
                 });
                 const data = await response.json();
                 updateStatus(data);
                 // Poll test-mode banner separately (lightweight GET)
                 try {
                     const testModeBanner = document.getElementById('test-mode-banner');
-                    const dbgResp = await fetch(`${API_BASE}/api/debug/override/status`, { headers: { 'X-API-Key': API_KEY } });
+                    const dbgResp = await fetch(`${API_BASE}/api/debug/override/status`, { headers: {} });
                     if (dbgResp.ok) {
                         const dbg = await dbgResp.json();
                         const anyActive = dbg.debug_mode && Object.values(dbg.overrides || {}).some(o => o.active);
@@ -1892,9 +2131,7 @@
                 });
 
                 const response = await fetch(`${API_BASE}/api/history?${timeParam}`, {
-                    headers: {
-                        'X-API-Key': API_KEY
-                    }
+                    headers: {}
                 });
                 const data = await response.json();
 
@@ -2112,9 +2349,7 @@
         async function loadEvents() {
             try {
                 const response = await fetch(`${API_BASE}/api/events`, {
-                    headers: {
-                        'X-API-Key': API_KEY
-                    }
+                    headers: {}
                 });
                 const data = await response.json();
                 const events = Array.isArray(data.recent_events) ? data.recent_events : [];
@@ -2362,14 +2597,14 @@
             try {
                 const response = await fetch(`/api/commands/${commandName}`, {
                     method: 'POST',
-                    headers: { 'X-API-Key': API_KEY },
+                    headers: {},
                 });
 
                 if (!response.ok) {
                     if (response.status === 429) {
                         throw new Error('Rate limit exceeded. Please wait before executing more commands.');
                     } else if (response.status === 403) {
-                        throw new Error('Invalid API key. Reload the page: the monitor was probably reinstalled.');
+                        throw new Error('Session expired. Log in again.');
                     } else {
                         throw new Error(`HTTP ${response.status}: ${response.statusText}`);
                     }
@@ -2442,7 +2677,7 @@
         async function loadCommandAvailability() {
             try {
                 const resp = await fetch(`${API_BASE}/api/commands/available`, {
-                    headers: { 'X-API-Key': API_KEY }
+                    headers: {}
                 });
                 if (!resp.ok) return;
                 const avail = await resp.json();
@@ -2461,10 +2696,6 @@
             await loadClientConfig();
             await waitForChart();
 
-            if (!API_KEY) {
-                console.error('Missing API key; dashboard requests are disabled.');
-                return;
-            }
 
             fetchStatus();
             loadHistory(24, null);
@@ -2472,6 +2703,7 @@
             initCollapseState();
             loadCommandAvailability();
             setTimeout(checkForUpdates, 5000);
+            refreshUpdateState();
 
             let statusInterval = setInterval(fetchStatus, 10000);
             let historyInterval = setInterval(() => loadHistory(currentHours, null), 60000);
