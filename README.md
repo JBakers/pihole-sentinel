@@ -8,7 +8,7 @@
 
 _Automatic failover • Real-time monitoring • Seamless DNS/DHCP redundancy_
 
-**Current development version:** `0.27.2`
+**Current development version:** `0.27.3`
 
 [![Version](https://img.shields.io/github/v/release/JBakers/pihole-sentinel?include_prereleases&label=version&color=blue)](https://github.com/JBakers/pihole-sentinel/releases)
 [![License](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
@@ -348,21 +348,23 @@ See **[Configuration Sync](docs/maintenance/sync.md)** for full details.
 
 ### Upgrading
 
-**On monitor server:**
+`/opt/pihole-monitor` is not a git checkout, so `git pull` there does not work.
+Upgrade by running the installer of the new release:
 
 ```bash
-cd /opt/pihole-monitor
-git pull
-source venv/bin/activate
-pip install --upgrade -r requirements.txt
-sudo systemctl restart pihole-monitor
+curl -fL --show-error -o pihole-sentinel.tar.gz https://github.com/JBakers/pihole-sentinel/releases/latest/download/pihole-sentinel.tar.gz
+tar -xzf pihole-sentinel.tar.gz
+cd pihole-sentinel/
+sudo python3 install.py
+# Choose: 1. Full deploy via SSH
 ```
 
-**On Pi-hole servers:**
+The installer asks for SSH and Pi-hole web passwords again, but keeps:
 
-```bash
-sudo systemctl restart keepalived
-```
+- the dashboard API key (open dashboard tabs keep working)
+- notification settings and the event/history database
+- your choices in `/etc/pihole-sentinel/sync.conf`
+  (in DNS-only mode, DHCP lease and DHCP config sync are always turned off)
 
 ### Uninstalling
 

@@ -1429,6 +1429,32 @@
     </button>
 
     <script>
+        // A reinstall can rotate the API key that is injected into this page at
+        // load time, which makes every API call fail with 403. Reload once (at
+        // most every 60 s) so the page picks up the current key.
+        (function installStaleKeyReload() {
+            const originalFetch = window.fetch.bind(window);
+            const GUARD_KEY = 'sentinel-stale-key-reload';
+            const AUTH_ERRORS = ['Invalid API key', 'Not authenticated'];
+            window.fetch = async function (...args) {
+                const response = await originalFetch(...args);
+                if (response.status !== 401 && response.status !== 403) return response;
+                try {
+                    const body = await response.clone().json();
+                    const detail = String(body.details || body.detail || '');
+                    if (!AUTH_ERRORS.includes(detail)) return response;
+                    const last = Number(sessionStorage.getItem(GUARD_KEY)) || 0;
+                    if (Date.now() - last > 60000) {
+                        // Only reload when the guard could be stored, to rule out reload loops
+                        sessionStorage.setItem(GUARD_KEY, String(Date.now()));
+                        window.location.reload();
+                    }
+                } catch (e) {
+                    // Non-JSON body or storage unavailable: leave the response as is
+                }
+                return response;
+            };
+        })();
         // API Configuration - loaded at runtime
         let API_KEY = null;
         const API_BASE = window.location.origin;
@@ -2343,7 +2369,7 @@
                     if (response.status === 429) {
                         throw new Error('Rate limit exceeded. Please wait before executing more commands.');
                     } else if (response.status === 403) {
-                        throw new Error('Invalid API key');
+                        throw new Error('Invalid API key. Reload the page: the monitor was probably reinstalled.');
                     } else {
                         throw new Error(`HTTP ${response.status}: ${response.statusText}`);
                     }

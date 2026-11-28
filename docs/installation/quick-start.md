@@ -4,7 +4,7 @@
 
 Before you begin, make sure you have:
 
-- 2 working Pi-holes (Pi-hole v6.0+, Debian/Ubuntu)
+- 2 or more working Pi-holes (Pi-hole v6.0+, Debian/Ubuntu, static IPs)
 - SSH root access to all servers
 - Pi-hole web interface passwords
 - A free IP address for the VIP (Virtual IP)
@@ -19,7 +19,8 @@ Before you begin, make sure you have:
 On your **local machine** or **monitor server**:
 
 ```bash
-curl -fsSL https://github.com/JBakers/pihole-sentinel/releases/latest/download/pihole-sentinel.tar.gz | tar -xz
+curl -fL --show-error -o pihole-sentinel.tar.gz https://github.com/JBakers/pihole-sentinel/releases/latest/download/pihole-sentinel.tar.gz
+tar -xzf pihole-sentinel.tar.gz
 cd pihole-sentinel/
 ```
 

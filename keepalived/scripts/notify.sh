@@ -11,16 +11,50 @@ NOTIFY_RECOVERY="${NOTIFY_RECOVERY:-true}"
 NOTIFY_FAULT="${NOTIFY_FAULT:-true}"
 NOTIFY_STARTUP="${NOTIFY_STARTUP:-false}"
 
-# Load configuration (with permission validation)
-if [ -f "$CONFIG_FILE" ]; then
-    # Reject world-writable config files to prevent credential injection
-    file_perms=$(stat -c %a "$CONFIG_FILE" 2>/dev/null)
-    if [ -n "$file_perms" ] && [ "${file_perms: -1}" -ge 2 ] 2>/dev/null; then
-        echo "ERROR: $CONFIG_FILE is world-writable — refusing to load" >&2
-        exit 1
+# Load configuration without executing it.
+# This script runs as root (from keepalived), while notify.conf may be written
+# by the unprivileged monitor service when both run on the same host. The file
+# is therefore parsed as KEY="value" data with an allowlist of keys and never
+# sourced, so its contents can not run commands as root.
+load_notify_config() {
+    local file="$1" line key value file_perms
+    [ -f "$file" ] || return 0
+    if [ -L "$file" ]; then
+        echo "ERROR: $file is a symlink — refusing to load" >&2
+        return 1
     fi
-    source "$CONFIG_FILE"
-fi
+    file_perms=$(stat -c %a "$file" 2>/dev/null)
+    if [ -n "$file_perms" ] && (( (8#$file_perms & 8#002) != 0 )); then
+        echo "ERROR: $file is world-writable — refusing to load (fix: chmod 600 $file)" >&2
+        return 1
+    fi
+
+    local re_quoted='^([A-Z_]+)="(([^"\\]|\\.)*)"[[:space:]]*(#.*)?$'
+    local re_plain='^([A-Z_]+)=([^[:space:]"#]*)[[:space:]]*(#.*)?$'
+    while IFS= read -r line || [ -n "$line" ]; do
+        if [[ "$line" =~ $re_quoted ]]; then
+            key="${BASH_REMATCH[1]}"
+            value="${BASH_REMATCH[2]}"
+            # Undo the escaping written by monitor.py: \\ \" \$ \` \!
+            value=$(printf '%s' "$value" | sed -e 's/\\\([\\"$`!]\)/\1/g')
+        elif [[ "$line" =~ $re_plain ]]; then
+            key="${BASH_REMATCH[1]}"
+            value="${BASH_REMATCH[2]}"
+        else
+            continue
+        fi
+        case "$key" in
+            NOTIFY_FAILOVER | NOTIFY_RECOVERY | NOTIFY_FAULT | NOTIFY_STARTUP | \
+                TELEGRAM_BOT_TOKEN | TELEGRAM_CHAT_ID | DISCORD_WEBHOOK_URL | \
+                PUSHOVER_USER_KEY | PUSHOVER_APP_TOKEN | NTFY_TOPIC | NTFY_SERVER | \
+                CUSTOM_WEBHOOK_URL)
+                printf -v "$key" '%s' "$value"
+                ;;
+        esac
+    done <"$file"
+}
+
+load_notify_config "$CONFIG_FILE" || exit 1
 
 # Function to escape special characters for JSON
 escape_json() {
