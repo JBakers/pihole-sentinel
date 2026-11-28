@@ -1,3 +1,42 @@
+## [0.27.0] - 2026-11-28
+
+### New
+
+- Added an explicit DNS-only mode via `DHCP_MODE=disabled` in the monitor
+  `.env` for setups where DHCP runs elsewhere (e.g. on the router). In this
+  mode the monitor no longer queries the DHCP config or lease endpoints, skips
+  DHCP auto-detection and misconfiguration warnings, and sets
+  `DHCP_ENABLED=false` on every node once at startup. The default
+  (`DHCP_MODE=auto`) keeps the existing auto-detection behaviour.
+- `GET /api/settings/system` now also returns `dhcp_mode` and
+  `dhcp_push_pending` (nodes whose last DHCP config push failed).
+
+### Fixed
+
+- DHCP config push (`DHCP_ENABLED` in `/etc/keepalived/.env`) now targets all
+  configured nodes instead of only the first two, so a third node can no longer
+  keep `DHCP_ENABLED=true` and start a second DHCP server after a failover.
+- Failed DHCP config pushes are now retried every 5 minutes instead of only on
+  the next detection change.
+- The DHCP push now fails visibly when `/etc/keepalived/.env` is missing and
+  appends `DHCP_ENABLED` when the key is absent, instead of reporting success
+  without changing anything.
+- DHCP auto-detection now considers every node, not only primary and
+  secondary.
+- DHCP lease counts are only collected from nodes where DHCP is active. Pi-hole
+  keeps serving a stale `dhcp.leases` file after DHCP is disabled, which showed
+  outdated lease counts on the dashboard.
+- The Failover History badge now shows the node that became MASTER instead of
+  a hardcoded "Primary (LXC)" / "Secondary (RPi)" label.
+- Registered the `error_handling` pytest marker so the test suite collects
+  under `--strict-markers` again.
+
+### Security
+
+- A stale `DHCP_ENABLED=true` on an unreached node could cause a rogue DHCP
+  server after failover; all nodes are now kept in sync and failures are
+  retried and surfaced as warning events.
+
 ## [0.26.2] - 2026-09-01
 
 ### Improved
