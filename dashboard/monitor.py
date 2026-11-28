@@ -428,6 +428,9 @@ async def lifespan(app: FastAPI):
     if "PYTEST_CURRENT_TEST" not in os.environ:
         _validate_config()
     await init_db()
+    restored = load_sessions()
+    if restored:
+        logger.info(f"Restored {restored} dashboard login session(s)")
     await get_http_session()
     # Duplicate log removed here - log_event is called inside monitor_loop startup logic
     # await log_event("info", "Monitor started")
@@ -472,10 +475,32 @@ app = FastAPI(
 api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 
 SESSION_COOKIE = "sentinel_session"
-SESSION_TTL_SECONDS = 7 * 24 * 3600
+
+
+def _session_ttl_days() -> int:
+    try:
+        days = int(os.getenv("SESSION_TTL_DAYS", "90"))
+    except ValueError:
+        days = 90
+    return min(max(days, 1), 365)
+
+
+SESSION_TTL_SECONDS = _session_ttl_days() * 24 * 3600
 _MAX_SESSIONS = 200
-# sha256(session token) -> expiry timestamp; only hashes are kept in memory
+# sha256(session token) -> expiry timestamp; only hashes are kept, never tokens
 _sessions: Dict[str, float] = {}
+# Sessions survive restarts (and one-click updates) through this 0600 file. It
+# holds only token hashes plus a fingerprint of the password hash, so setting
+# a new dashboard password logs every browser out.
+SESSION_STORE_PATH = os.getenv(
+    "SESSION_STORE_PATH",
+    (
+        ""  # in-memory database (tests): keep sessions in memory only
+        if CONFIG["db_path"] == ":memory:"
+        else os.path.join(os.path.dirname(CONFIG["db_path"]) or ".", "sessions.json")
+    ),
+)
+_SESSION_KEY_RE = re.compile(r"^[0-9a-f]{64}$")
 
 _SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2**14, 8, 1
 _DOCS_PATHS = ("/api/docs", "/api/redoc", "/api/openapi.json")
@@ -525,6 +550,71 @@ def _session_key(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def _password_fingerprint() -> str:
+    stored = CONFIG.get("dashboard_password_hash") or ""
+    return hashlib.sha256(stored.encode()).hexdigest()
+
+
+def _save_sessions() -> None:
+    """Write the session hashes atomically with mode 0600 (best effort)."""
+    if not SESSION_STORE_PATH:
+        return
+    directory = os.path.dirname(SESSION_STORE_PATH) or "."
+    data = {"password": _password_fingerprint(), "sessions": dict(_sessions)}
+    tmp = None
+    try:
+        fd, tmp = tempfile.mkstemp(dir=directory, prefix=".sessions.")
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f)
+        os.replace(tmp, SESSION_STORE_PATH)
+        tmp = None
+    except OSError as e:
+        logger.warning(f"Could not save login sessions: {e}")
+    finally:
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def load_sessions() -> int:
+    """Load saved sessions at startup; returns how many are still valid."""
+    _sessions.clear()
+    if not SESSION_STORE_PATH:
+        return 0
+    try:
+        fd = os.open(SESSION_STORE_PATH, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "r") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return 0
+    except (OSError, ValueError) as e:
+        logger.warning(f"Ignoring unreadable session store: {e}")
+        return 0
+    if not isinstance(data, dict) or not hmac.compare_digest(
+        str(data.get("password", "")), _password_fingerprint()
+    ):
+        # Password changed (or unknown format): every saved login is void
+        _save_sessions()
+        return 0
+    now = time.time()
+    entries = data.get("sessions")
+    if isinstance(entries, dict):
+        for key, expiry in entries.items():
+            if (
+                isinstance(key, str)
+                and _SESSION_KEY_RE.match(key)
+                and isinstance(expiry, (int, float))
+                and now < expiry <= now + SESSION_TTL_SECONDS
+            ):
+                _sessions[key] = float(expiry)
+    while len(_sessions) > _MAX_SESSIONS:
+        _sessions.pop(min(_sessions, key=_sessions.get))
+    return len(_sessions)
+
+
 def create_session() -> str:
     """Create a login session and return its (secret) cookie token."""
     now = time.time()
@@ -534,6 +624,7 @@ def create_session() -> str:
         _sessions.pop(min(_sessions, key=_sessions.get))
     token = secrets.token_urlsafe(32)
     _sessions[_session_key(token)] = now + SESSION_TTL_SECONDS
+    _save_sessions()
     return token
 
 
@@ -546,13 +637,14 @@ def session_valid(token: Optional[str]) -> bool:
         return False
     if expiry <= time.time():
         _sessions.pop(key, None)
+        _save_sessions()
         return False
     return True
 
 
 def end_session(token: Optional[str]) -> None:
-    if token:
-        _sessions.pop(_session_key(token), None)
+    if token and _sessions.pop(_session_key(token), None) is not None:
+        _save_sessions()
 
 
 def _request_is_https(request: Request) -> bool:
@@ -1552,7 +1644,6 @@ _UPDATE_STALE_SECONDS = 60 * 60
 
 
 class UpdateStartRequest(BaseModel):
-    password: str = Field(..., min_length=1, max_length=1024)
     action: str = Field("update", pattern="^(update|rollback)$")
 
 
@@ -1619,8 +1710,8 @@ async def start_update(
 ):
     """Start the verified update (or a rollback) of the monitor and all nodes.
 
-    Only a logged-in dashboard session can do this (not the API key), and the
-    dashboard password must be entered again. Only the latest release that
+    Only a logged-in dashboard session can do this (not the API key, and
+    only from the dashboard's own origin). Only the latest release that
     GitHub reported, and only when it is newer than this monitor, can be
     requested; the root updater checks its signature before installing it.
     """
@@ -1634,18 +1725,6 @@ async def start_update(
         )
 
     client_ip = _get_client_ip(request)
-    now = time.time()
-    attempts = [t for t in login_attempt_store[client_ip] if now - t < LOGIN_WINDOW]
-    login_attempt_store[client_ip] = attempts
-    if len(attempts) >= LOGIN_ATTEMPTS:
-        raise HTTPException(status_code=429, detail="Too many attempts. Try again in 5 minutes.")
-    stored = CONFIG.get("dashboard_password_hash") or ""
-    ok = bool(stored) and await asyncio.to_thread(verify_dashboard_password, body.password, stored)
-    if not ok:
-        attempts.append(now)
-        logger.warning(f"Wrong password for update request from {client_ip}")
-        raise HTTPException(status_code=401, detail="Wrong password")
-
     if _update_running(_read_update_progress()):
         raise HTTPException(status_code=409, detail="An update is already running")
 

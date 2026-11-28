@@ -4,7 +4,7 @@ Tests for the 0.30.0 one-click update:
 - sentinel-update (node): signature, checksum, version and health checks, rollback
 - sentinel-monitor-cmd: the update actions only accept a strict version
 - sentinel_rollout (monitor, root): request validation, node order, release checks
-- monitor API: only a logged-in session with the password can start an update
+- monitor API: only a logged-in dashboard session can start an update
 - installer: sudoers rule, files and units
 """
 
@@ -13,9 +13,11 @@ import io
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -624,35 +626,35 @@ class TestUpdateApi:
         assert data["running"] is False
 
     def test_start_writes_request(self, client, updater):
-        resp = client.post("/api/update/start", json={"password": PASSWORD})
+        resp = client.post("/api/update/start", json={})
         assert resp.status_code == 200, resp.text
         assert json.loads(updater.request.read_text()) == {"action": "update", "version": "99.0.0"}
         assert client.get("/api/update/status").json()["running"] is True
 
     def test_second_start_conflicts(self, client, updater):
-        assert client.post("/api/update/start", json={"password": PASSWORD}).status_code == 200
-        assert client.post("/api/update/start", json={"password": PASSWORD}).status_code == 409
+        assert client.post("/api/update/start", json={}).status_code == 200
+        assert client.post("/api/update/start", json={}).status_code == 409
 
     def test_rollback_request(self, client, updater):
-        resp = client.post("/api/update/start", json={"password": PASSWORD, "action": "rollback"})
+        resp = client.post("/api/update/start", json={"action": "rollback"})
         assert resp.status_code == 200
         assert json.loads(updater.request.read_text()) == {"action": "rollback"}
 
-    def test_wrong_password(self, client, updater):
-        resp = client.post("/api/update/start", json={"password": "nope"})
-        assert resp.status_code == 401
-        assert not updater.request.exists()
+    def test_no_password_needed(self, client, updater):
+        # A logged-in session is enough; an old client sending a password still works
+        resp = client.post("/api/update/start", json={"password": "anything"})
+        assert resp.status_code == 200, resp.text
 
-    def test_password_attempts_limited(self, client, updater):
-        for _ in range(5):
-            client.post("/api/update/start", json={"password": "nope"})
-        assert client.post("/api/update/start", json={"password": PASSWORD}).status_code == 429
+    def test_logged_out_cannot_start(self, client, updater):
+        client.cookies.clear()
+        assert client.post("/api/update/start", json={}).status_code == 401
+        assert not updater.request.exists()
 
     def test_api_key_cannot_start(self, client, updater, monitor):
         client.cookies.clear()
         resp = client.post(
             "/api/update/start",
-            json={"password": PASSWORD},
+            json={},
             headers={"X-API-Key": monitor.CONFIG["api_key"]},
         )
         assert resp.status_code == 403
@@ -661,22 +663,22 @@ class TestUpdateApi:
     def test_cross_origin_refused(self, client, updater):
         resp = client.post(
             "/api/update/start",
-            json={"password": PASSWORD},
+            json={},
             headers={"Origin": "http://evil.example"},
         )
         assert resp.status_code == 403
 
     def test_no_newer_release(self, client, updater, monitor):
         with patch.dict(monitor._update_cache, {"latest_version": "0.0.1"}):
-            assert client.post("/api/update/start", json={"password": PASSWORD}).status_code == 409
+            assert client.post("/api/update/start", json={}).status_code == 409
 
     def test_invalid_action(self, client, updater):
-        resp = client.post("/api/update/start", json={"password": PASSWORD, "action": "shell"})
+        resp = client.post("/api/update/start", json={"action": "shell"})
         assert resp.status_code == 422
 
     def test_not_installed(self, client, updater, monitor):
         with patch.object(monitor, "UPDATER_SCRIPT", "/nonexistent"):
-            assert client.post("/api/update/start", json={"password": PASSWORD}).status_code == 503
+            assert client.post("/api/update/start", json={}).status_code == 503
             assert client.get("/api/update/status").json()["available"] is False
 
     def test_progress_is_reported(self, client, updater):
@@ -684,6 +686,96 @@ class TestUpdateApi:
         data = client.get("/api/update/status").json()
         assert data["progress"]["state"] == "done"
         assert data["running"] is False
+
+
+class TestPersistentSessions:
+    """Logins survive a monitor restart (and so a one-click update)."""
+
+    @pytest.fixture
+    def store(self, monitor, tmp_path):
+        path = tmp_path / "sessions.json"
+        with (
+            patch.object(monitor, "SESSION_STORE_PATH", str(path)),
+            patch.dict(monitor.CONFIG, {"dashboard_password_hash": "scrypt:1:1:1:a:b"}),
+        ):
+            monitor._sessions.clear()
+            yield path
+            monitor._sessions.clear()
+
+    def test_session_survives_restart(self, monitor, store):
+        token = monitor.create_session()
+        monitor._sessions.clear()  # what a restart does
+        assert monitor.load_sessions() == 1
+        assert monitor.session_valid(token)
+
+    def test_store_is_private_and_has_no_tokens(self, monitor, store):
+        token = monitor.create_session()
+        assert stat.S_IMODE(os.stat(store).st_mode) == 0o600
+        assert token not in store.read_text()
+
+    def test_logout_is_persisted(self, monitor, store):
+        token = monitor.create_session()
+        monitor.end_session(token)
+        monitor._sessions.clear()
+        assert monitor.load_sessions() == 0
+        assert not monitor.session_valid(token)
+
+    def test_new_password_voids_saved_sessions(self, monitor, store):
+        token = monitor.create_session()
+        monitor._sessions.clear()
+        with patch.dict(monitor.CONFIG, {"dashboard_password_hash": "scrypt:1:1:1:c:d"}):
+            assert monitor.load_sessions() == 0
+            assert not monitor.session_valid(token)
+            assert token not in store.read_text()
+
+    def test_bad_entries_are_ignored(self, monitor, store):
+        now = time.time()
+        good = "a" * 64
+        store.write_text(
+            json.dumps(
+                {
+                    "password": monitor._password_fingerprint(),
+                    "sessions": {
+                        good: now + 60,
+                        "b" * 64: now - 1,  # expired
+                        "c" * 64: now + 10 * monitor.SESSION_TTL_SECONDS,  # too far ahead
+                        "not-a-hash": now + 60,
+                        "d" * 64: "soon",
+                    },
+                }
+            )
+        )
+        assert monitor.load_sessions() == 1
+        assert list(monitor._sessions) == [good]
+
+    def test_corrupt_or_missing_store(self, monitor, store):
+        assert monitor.load_sessions() == 0
+        store.write_text("{not json")
+        assert monitor.load_sessions() == 0
+
+    def test_symlinked_store_not_followed(self, monitor, store, tmp_path):
+        target = tmp_path / "elsewhere.json"
+        target.write_text(
+            json.dumps(
+                {
+                    "password": monitor._password_fingerprint(),
+                    "sessions": {"a" * 64: time.time() + 60},
+                }
+            )
+        )
+        store.symlink_to(target)
+        assert monitor.load_sessions() == 0
+
+    def test_ttl_is_configurable_and_bounded(self, monitor):
+        with patch.dict(os.environ, {"SESSION_TTL_DAYS": "30"}):
+            assert monitor._session_ttl_days() == 30
+        with patch.dict(os.environ, {"SESSION_TTL_DAYS": "9999"}):
+            assert monitor._session_ttl_days() == 365
+        with patch.dict(os.environ, {"SESSION_TTL_DAYS": "x"}):
+            assert monitor._session_ttl_days() == 90
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("SESSION_TTL_DAYS", None)
+            assert monitor._session_ttl_days() == 90
 
 
 # ---------------------------------------------------------------------------
@@ -700,7 +792,10 @@ class TestInstaller:
         key = tmp_path / "id_monitor"
         key.write_text("private")
         Path(f"{key}.pub").write_text(MON_PUBKEY + "\n")
-        with patch.object(c, "monitor_key_path", return_value=str(key)), patch.object(c, "remote_exec") as rexec:
+        with (
+            patch.object(c, "monitor_key_path", return_value=str(key)),
+            patch.object(c, "remote_exec") as rexec,
+        ):
             c.install_monitor_key_on_node("10.99.0.11", "pi", "22")
         sudoers = rexec.call_args_list[1][0][3]
         for action in ("update-status", "update-rollback", "update *"):

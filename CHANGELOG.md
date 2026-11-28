@@ -1,3 +1,26 @@
+## [0.31.0] - 2026-11-28
+
+### Improved
+
+- The dashboard remembers your login: sessions now survive a monitor restart
+  and a one-click update, so you no longer have to log in again after every
+  update. A login lasts 90 days per browser (`SESSION_TTL_DAYS` in the monitor
+  `.env`, 1 to 365; was 7 days).
+- **Update all** no longer asks for the dashboard password again. A logged-in
+  dashboard session from the dashboard's own origin is enough; the API key
+  still cannot start updates.
+
+### Security
+
+- Sessions are saved in `/opt/pihole-monitor/sessions.json` with mode 0600.
+  The file holds only SHA-256 hashes of the session tokens, never the tokens,
+  plus a fingerprint of the password hash: setting a new dashboard password
+  logs every browser out. The file is read without following symlinks and
+  entries that are malformed, expired or too far in the future are ignored.
+- Trade-off (documented in `docs/maintenance/updating.md`): anyone who can use
+  a logged-in browser can start an update, but only to a newer, signed release
+  or back to the saved backup.
+
 ## [0.30.2] - 2026-11-28
 
 ### Fixed

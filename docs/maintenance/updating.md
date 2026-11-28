@@ -7,7 +7,7 @@ back.
 ## One-click update
 
 When a new release is out, the green banner at the top of the dashboard shows
-**Update all**. Click it, enter the dashboard password again and confirm. The
+**Update all**. Click it and confirm. The
 banner then shows the progress of every node and of the monitor.
 
 What happens:
@@ -22,8 +22,8 @@ What happens:
    itself, replaces only the Sentinel scripts and runs its health check. After
    each node the monitor waits 20 seconds, checks the node again and checks
    that some node still holds the VIP. The first problem stops the update.
-4. The monitor updates itself last and restarts. You need to log in again
-   afterwards (sessions are kept in memory). If the new monitor does not come
+4. The monitor updates itself last and restarts. You stay logged in (since
+   0.31.0 sessions survive a restart). If the new monitor does not come
    up within 90 seconds, the previous version is restored.
 
 What is updated:
@@ -57,8 +57,8 @@ sudo sentinel-update rollback
 The monitor runs as the unprivileged user `pihole-monitor`, and its SSH key is
 restricted on every node. One-click updates keep it that way:
 
-- Only a logged-in dashboard session can start an update, and only after the
-  password is entered again. The API key cannot start updates.
+- Only a logged-in dashboard session can start an update, and only from the
+  dashboard itself (same-origin check). The API key cannot start updates.
 - The dashboard only writes a small request file
   (`/opt/pihole-monitor/update/request`). A root service
   (`pihole-sentinel-update`, started by a systemd path unit) validates it and
@@ -74,6 +74,11 @@ restricted on every node. One-click updates keep it that way:
   `update-rollback`; each node downloads and verifies the release itself.
 
 Trade-offs, documented on purpose:
+
+- Since 0.31.0 the password is not asked again before an update, and a login
+  lasts 90 days. Anyone who can use a logged-in browser can start an update,
+  but only to a newer, correctly signed release (or back to the saved
+  backup). Log out on shared devices, or set `SESSION_TTL_DAYS` lower.
 
 - The release signing key is stored as the GitHub Actions secret
   `MINISIGN_SECRET_KEY`. Whoever controls the repository and its secrets can
