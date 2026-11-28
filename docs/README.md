@@ -1,6 +1,6 @@
 # Pi-hole Sentinel Documentation
 
-**Latest version:** `0.27.0` — **Last Updated:** 2026-11-28
+**Latest version:** `0.27.1` — **Last Updated:** 2026-11-28
 
 > [!WARNING]
 > **Beta Software:** Pi-hole Sentinel is in active development. While stable enough for testing, expect potential breaking changes before v1.0.0. See [main README](../README.md) for details.

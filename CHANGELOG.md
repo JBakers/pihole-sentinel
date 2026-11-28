@@ -1,3 +1,15 @@
+## [0.27.1] - 2026-11-28
+
+### Fixed
+
+- The installer now writes `DHCP_MODE` to the monitor `.env`: `disabled` when
+  "Do you use DHCP on your Pi-holes?" is answered with no, `auto` otherwise.
+  New DNS-only installs no longer need a manual `.env` edit.
+
+### Documentation
+
+- Quick start explains the DNS-only answer to the DHCP question.
+
 ## [0.27.0] - 2026-11-28
 
 ### New

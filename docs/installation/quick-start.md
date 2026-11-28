@@ -49,6 +49,10 @@ Network gateway IP: 10.10.100.1
 Do you use DHCP on Pi-holes? [y/N]: y
 ```
 
+Answer **n** when DHCP runs elsewhere (for example on your router). Sentinel
+then runs as DNS-only HA: keepalived gets `DHCP_ENABLED=false` and the monitor
+gets `DHCP_MODE=disabled`, so it skips all DHCP checks and warnings.
+
 #### Monitor Server
 
 ```
