@@ -2,7 +2,7 @@
 
 **Last Updated:** 2026-11-28
 **Active Branch:** `develop`
-**Current Version:** 0.27.1
+**Current Version:** 0.27.2
 
 This is the single source of truth for active work, priorities, and future design
 work. Completed release details belong in `CHANGELOG.md`; operational guidance
