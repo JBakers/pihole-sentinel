@@ -10,7 +10,7 @@ You already have working Pi-holes and want to add:
 
 **This guide is for you if:**
 
-- ✅ You have 2 working Pi-holes
+- ✅ You have 2 or more working Pi-holes (Pi-hole v6.0+)
 - ✅ You optionally already have sync (Nebula-sync, Gravity-sync, etc.)
 - ✅ You want to add HA without disrupting your existing setup
 
@@ -19,7 +19,8 @@ You already have working Pi-holes and want to add:
 ### Step 1: Download Pi-hole Sentinel (5 min)
 
 ```bash
-curl -fsSL https://github.com/JBakers/pihole-sentinel/releases/latest/download/pihole-sentinel.tar.gz | tar -xz
+curl -fL --show-error -o pihole-sentinel.tar.gz https://github.com/JBakers/pihole-sentinel/releases/latest/download/pihole-sentinel.tar.gz
+tar -xzf pihole-sentinel.tar.gz
 cd pihole-sentinel/
 ```
 
