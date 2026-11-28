@@ -8,7 +8,7 @@
 
 _Automatic failover • Real-time monitoring • Seamless DNS/DHCP redundancy_
 
-**Current development version:** `0.29.0`
+**Current development version:** `0.30.0`
 
 [![Version](https://img.shields.io/github/v/release/JBakers/pihole-sentinel?include_prereleases&label=version&color=blue)](https://github.com/JBakers/pihole-sentinel/releases)
 [![License](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
@@ -355,8 +355,14 @@ See **[Configuration Sync](docs/maintenance/sync.md)** for full details.
 
 ### Upgrading
 
-`/opt/pihole-monitor` is not a git checkout, so `git pull` there does not work.
-Upgrade by running the installer of the new release:
+From 0.30.0 on, click **Update all** in the green "new version available"
+banner of the dashboard. The monitor and every node then install the signed
+release one at a time, with the VIP holder last and automatic rollback. See
+**[Updating](docs/maintenance/updating.md)**.
+
+To get to 0.30.0 the first time (or without the button), run the installer of
+the new release. `/opt/pihole-monitor` is not a git checkout, so `git pull`
+there does not work:
 
 ```bash
 curl -fL --show-error -o pihole-sentinel.tar.gz https://github.com/JBakers/pihole-sentinel/releases/latest/download/pihole-sentinel.tar.gz

@@ -2,7 +2,7 @@
 
 **Last Updated:** 2026-11-28
 
-**Version:** 0.29.0
+**Version:** 0.30.0
 
 **Project:** Pi-hole Sentinel - High Availability for Pi-hole
 **Audit Status:** ✅ Production Ready (Score: 89/100 - Excellent)
@@ -381,14 +381,17 @@ pihole-sentinel/
 │   ├── index.html                 # Dashboard UI
 │   ├── settings.html              # Settings UI
 │   ├── login.html                 # Login page
+│   ├── sentinel_rollout.py        # Root updater: verified one-click update rollout
 │   └── .env.example               # Environment template
 ├── keepalived/scripts/             # Installed to /usr/local/bin on every node
 │   ├── check_pihole_service.sh    # FTL health check (VRRP track script)
 │   ├── check_dhcp_service.sh      # DHCP health check
 │   ├── dhcp_control.sh            # Enable/disable DHCP
 │   ├── keepalived_notify.sh       # State transition handler
-│   └── sentinel-monitor-cmd.sh    # Forced command for the monitor's SSH key
-├── systemd/                        # pihole-monitor, pihole-sync service + timer
+│   ├── sentinel-monitor-cmd.sh    # Forced command for the monitor's SSH key
+│   └── sentinel-update.sh         # Node updater (signed releases, rollback)
+├── keys/release-signing.pub        # minisign public key that signs releases
+├── systemd/                        # pihole-monitor, pihole-sync, pihole-sentinel-update units
 ├── docker/                         # Test fixtures: mock-pihole, fake-client
 ├── docker-compose.test.yml         # Two-node test harness
 ├── docker-compose.test-nnode.yml   # Three-node test harness
@@ -590,6 +593,8 @@ pihole-sentinel/
 - `POST /api/notifications/settings` - Update notifications
 - `POST /api/notifications/test` - Test notification delivery
 - `GET /api/settings/system` - System settings (DHCP state)
+- `GET /api/update/status` - One-click updater state and rollout progress
+- `POST /api/update/start` - Start an update or rollback (session + password only)
 
 **Database Schema:**
 
@@ -605,6 +610,25 @@ events (
     id, timestamp, event_type, message
 )
 ```
+
+### One-click update (0.30.0)
+
+The green "update available" banner has an **Update all** button. Security model:
+
+- `dashboard/monitor.py` (unprivileged) only writes `/opt/pihole-monitor/update/request`
+  after a logged-in session re-enters the password. The API key cannot start updates.
+- `pihole-sentinel-update.path` starts `pihole-sentinel-update.service` (root), which runs
+  `dashboard/sentinel_rollout.py` (stdlib only) from `/usr/local/lib/pihole-sentinel/`.
+- Releases carry `SHA256SUMS` + `SHA256SUMS.minisig`, signed in `release.yml` with the
+  `MINISIGN_SECRET_KEY` secret; the trusted comment must be `pihole-sentinel vX.Y.Z`.
+  The public key is `keys/release-signing.pub`, installed to
+  `/etc/pihole-sentinel/release-signing.pub` on the monitor and every node.
+- Nodes are updated one at a time (VIP holder last) through the restricted monitor key:
+  `sentinel-monitor-cmd update X.Y.Z | update-status | update-rollback`, which runs
+  `/usr/local/bin/sentinel-update`. Each node downloads and verifies the release itself,
+  never touches `.env`/`keepalived.conf`/`sync.conf`, does not restart keepalived, and
+  rolls itself back when its health check fails.
+- Never add a code path that lets the monitor push files or arbitrary commands to nodes.
 
 ### keepalived/scripts/keepalived_notify.sh
 

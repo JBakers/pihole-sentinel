@@ -1,0 +1,11 @@
+[Unit]
+Description=Pi-hole Sentinel - watch for update requests from the dashboard
+
+[Path]
+# The dashboard (user pihole-monitor) can only write this one file; the
+# root service below validates it and deletes it before doing anything.
+PathExists=/opt/pihole-monitor/update/request
+Unit=pihole-sentinel-update.service
+
+[Install]
+WantedBy=multi-user.target

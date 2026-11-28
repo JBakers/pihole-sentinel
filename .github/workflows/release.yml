@@ -29,13 +29,6 @@ jobs:
           else
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
-      - name: Create and push tag
-        if: steps.tag_check.outputs.exists == 'false'
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git tag -a "v${{ steps.version.outputs.version }}" -m "Release v${{ steps.version.outputs.version }}"
-          git push origin "v${{ steps.version.outputs.version }}"
       - name: Create clean tarballs
         if: steps.tag_check.outputs.exists == 'false'
         run: |
@@ -46,6 +39,37 @@ jobs:
           # Fixed-name tarball (for stable download URL)
           git archive --format=tar.gz --prefix=pihole-sentinel/ \
             -o pihole-sentinel.tar.gz HEAD
+      - name: Sign release (SHA256SUMS + minisign)
+        if: steps.tag_check.outputs.exists == 'false'
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # The one-click updater on the monitor and the nodes only installs a
+          # release whose SHA256SUMS carries a valid signature from the public
+          # key in keys/release-signing.pub. Without the secret the release
+          # would be unusable for updates, so fail loudly instead.
+          if [ -z "$MINISIGN_SECRET_KEY" ]; then
+            echo "::error::Secret MINISIGN_SECRET_KEY is not set; cannot sign the release"
+            exit 1
+          fi
+          sudo apt-get update -qq && sudo apt-get install -y -qq minisign
+          sha256sum "pihole-sentinel-${VERSION}.tar.gz" pihole-sentinel.tar.gz > SHA256SUMS
+          keyfile="$(mktemp)"
+          trap 'shred -u "$keyfile" 2>/dev/null || rm -f "$keyfile"' EXIT
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$keyfile"
+          # The trusted comment binds the signature to this version, so an
+          # older signed SHA256SUMS cannot be passed off as a newer release.
+          minisign -S -s "$keyfile" -m SHA256SUMS -t "pihole-sentinel v${VERSION}" </dev/null
+          # Check against the public key the installs trust
+          minisign -V -p keys/release-signing.pub -m SHA256SUMS -Q
+      - name: Create and push tag
+        if: steps.tag_check.outputs.exists == 'false'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag -a "v${{ steps.version.outputs.version }}" -m "Release v${{ steps.version.outputs.version }}"
+          git push origin "v${{ steps.version.outputs.version }}"
       - name: Create GitHub Release
         if: steps.tag_check.outputs.exists == 'false'
         uses: softprops/action-gh-release@v2
@@ -57,3 +81,5 @@ jobs:
           files: |
             pihole-sentinel-${{ steps.version.outputs.version }}.tar.gz
             pihole-sentinel.tar.gz
+            SHA256SUMS
+            SHA256SUMS.minisig

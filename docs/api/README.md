@@ -140,6 +140,8 @@ HTTP Status: `429 Too Many Requests`
 | GET    | `/api/version`                     | Yes  | Get current version               |
 | GET    | `/api/client-config`               | Yes  | Get version for the UI            |
 | GET    | `/api/check-update`                | Yes  | Check for available updates       |
+| GET    | `/api/update/status`               | Yes  | One-click updater state/progress  |
+| POST   | `/api/update/start`                | Login | Start update or rollback         |
 | GET    | `/api/status`                      | Yes  | Get real-time system status       |
 | GET    | `/api/history`                     | Yes  | Get historical data (24h default) |
 | GET    | `/api/events`                      | Yes  | Get events & failover history     |
@@ -217,6 +219,67 @@ X-API-Key: your-api-key
     "cached": false
 }
 ```
+
+---
+
+#### One-Click Update Status
+
+```http
+GET /api/update/status
+```
+
+**Authentication:** Yes (session or API key)
+
+**Response:**
+
+```json
+{
+    "available": true,
+    "running": false,
+    "current_version": "0.30.0",
+    "latest_version": "0.31.0",
+    "progress": {
+        "action": "update",
+        "target": "0.31.0",
+        "state": "done",
+        "message": "Everything is on 0.31.0",
+        "steps": [
+            { "key": "192.168.1.11", "name": "pihole2 (192.168.1.11)", "kind": "node", "state": "ok", "message": "updated to 0.31.0" },
+            { "key": "monitor", "name": "Monitor", "kind": "monitor", "state": "ok", "message": "updated to 0.31.0" }
+        ]
+    }
+}
+```
+
+`available` is false until the installer has set up the updater and the
+release signing key on the monitor. Step states: `pending`, `running`, `ok`,
+`failed`, `skipped`.
+
+#### Start Update or Rollback
+
+```http
+POST /api/update/start
+Content-Type: application/json
+
+{ "password": "<dashboard password>", "action": "update" }
+```
+
+**Authentication:** a logged-in dashboard session **and** the dashboard
+password. The API key is refused (403), so scripts and `pisen` cannot start
+updates. Wrong passwords count towards the login rate limit (5 per 5 minutes).
+
+`action` is `update` (default) or `rollback`. An update always targets the
+latest release reported by `/api/check-update` and only when it is newer than
+the monitor. See [Updating](../maintenance/updating.md) for what happens next.
+
+| Status | Meaning                                         |
+| ------ | ----------------------------------------------- |
+| 200    | Request accepted; poll `/api/update/status`     |
+| 401    | Wrong password                                  |
+| 403    | Not a dashboard session, or cross-origin        |
+| 409    | No newer release, or an update is running       |
+| 429    | Too many wrong passwords                        |
+| 503    | Updater not installed on this monitor           |
 
 ---
 
