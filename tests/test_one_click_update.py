@@ -732,3 +732,20 @@ class TestInstaller:
         assert "MINISIGN_SECRET_KEY" in wf
         assert "SHA256SUMS.minisig" in wf
         assert '-t "pihole-sentinel v${VERSION}"' in wf
+
+
+class TestSystemRequirements:
+    """Every line of system-requirements.txt is installed with apt as one package."""
+
+    def _packages(self):
+        lines = (REPO_ROOT / "system-requirements.txt").read_text().splitlines()
+        return [line.strip() for line in lines if line.strip() and not line.startswith("#")]
+
+    def test_minisign_and_curl_are_separate_packages(self):
+        packages = self._packages()
+        assert "minisign" in packages
+        assert "curl" in packages
+
+    def test_file_ends_with_newline(self):
+        # A missing final newline glued the next appended package onto the last one
+        assert (REPO_ROOT / "system-requirements.txt").read_text().endswith("\n")
