@@ -1665,6 +1665,10 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
                 check=True,
             )
             subprocess.run(
+                ["sudo", "cp", "VERSION", "/opt/pihole-monitor/VERSION"],
+                check=True,
+            )
+            subprocess.run(
                 [
                     "sudo",
                     "cp",
@@ -1977,6 +1981,9 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
                 f"{S}cp {staging_dir}/monitor.env /opt/pihole-monitor/.env",
                 f"{S}cp {staging_dir}/pihole-monitor.service /etc/systemd/system/",
                 f"{S}cp {staging_dir}/VERSION /opt/VERSION",
+                # monitor.py reads VERSION from its own directory first; keep that
+                # copy in sync so a stale file there cannot shadow /opt/VERSION.
+                f"{S}cp {staging_dir}/VERSION /opt/pihole-monitor/VERSION",
             ]
             for cmd in commands:
                 self.remote_exec(host, user, port, cmd, password)
@@ -2106,6 +2113,7 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
                 f"{S}chown pihole-monitor:pihole-monitor /etc/pihole-sentinel",
                 f"{S}chmod 755 /etc/pihole-sentinel",
                 f"{S}chmod 644 /opt/VERSION",
+                f"{S}chmod 644 /opt/pihole-monitor/VERSION",
             ]
             for cmd in perms_commands:
                 self.remote_exec(host, user, port, cmd, password)

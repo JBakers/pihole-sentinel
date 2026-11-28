@@ -1,3 +1,17 @@
+## [0.27.2] - 2026-11-28
+
+### Fixed
+
+- `check_pihole_service.sh` now reads the DHCP state with
+  `pihole-FTL --config dhcp.active` instead of a `sed` range over
+  `pihole.toml`. The range could run on into later tables with their own
+  `active = true`, so the health check failed on nodes with DHCP disabled.
+  On a DNS-only cluster this dropped the primary's priority by 60 and kept
+  the VIP on a lower-priority node.
+- The installer now also copies `VERSION` to `/opt/pihole-monitor/VERSION`.
+  The monitor reads that file first, so a stale copy there made the
+  dashboard show an old version and a false "update available" banner.
+
 ## [0.27.1] - 2026-11-28
 
 ### Fixed
