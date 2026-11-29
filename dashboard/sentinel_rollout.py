@@ -71,6 +71,7 @@ MONITOR_FILES = {
     "dashboard/index.html": f"{MONITOR_DIR}/index.html",
     "dashboard/settings.html": f"{MONITOR_DIR}/settings.html",
     "dashboard/login.html": f"{MONITOR_DIR}/login.html",
+    "dashboard/chart.min.js": f"{MONITOR_DIR}/chart.min.js",
     "VERSION": f"{MONITOR_DIR}/VERSION",
 }
 ROOT_FILES = {

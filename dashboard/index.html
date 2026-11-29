@@ -7,25 +7,21 @@
     <title>Pi-hole Sentinel</title>
     <link rel="icon"
         href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><defs><linearGradient id='g' x1='0%' y1='0%' x2='100%' y2='100%'><stop offset='0%' style='stop-color:%23667eea'/><stop offset='100%' style='stop-color:%23764ba2'/></linearGradient></defs><circle cx='50' cy='50' r='45' fill='url(%23g)'/><path d='M 50 -6 L -6 34 L 24 34 L 24 94 L -6 94 L 50 138 L 106 94 L 76 94 L 76 34 L 106 34 Z' fill='white' transform='translate(50 50) scale(0.55) translate(-50 -66)'/><circle cx='50' cy='50' r='40' fill='none' stroke='white' stroke-width='2' opacity='0.3'/></svg>"
-        <script src="https://cdn.jsdelivr.net/npm/chart.js@3.9.1/dist/chart.min.js"
-        integrity="sha384-9MhbyIRcBVQiiC7FSd7T38oJNj2Zh+EfxS7/vjhBi4OOT78NlHSnzM31EZRWR1LZ" crossorigin="anonymous">
-    </script>
+    <!-- Chart.js 3.9.1 is bundled with the monitor, so the dashboard needs no
+         internet access. The CDN copy (same file, pinned by its SRI hash) is
+         only a fallback for monitors updated from a release without it. -->
+    <script src="/static/chart.min.js"></script>
     <script>
-        // Fallback CDN if primary fails
         window.addEventListener('DOMContentLoaded', function () {
-            if (typeof Chart === 'undefined') {
-                console.warn('Chart.js not loaded from primary CDN, trying fallback...');
-                const script = document.createElement('script');
-                script.src = 'https://cdnjs.cloudflare.com/ajax/libs/Chart.js/3.9.1/chart.min.js';
-                script.integrity = 'sha384-9MhbyIRcBVQiiC7FSd7T38oJNj2Zh+EfxS7/vjhBi4OOT78NlHSnzM31EZRWR1LZ';
-                script.crossOrigin = 'anonymous';
-                script.onerror = function () {
-                    console.error('Chart.js failed to load from both CDNs. Chart will not work.');
-                };
-                document.head.appendChild(script);
-            } else {
-                console.log('Chart.js loaded successfully from primary CDN');
-            }
+            if (typeof Chart !== 'undefined') return;
+            const script = document.createElement('script');
+            script.src = 'https://cdn.jsdelivr.net/npm/chart.js@3.9.1/dist/chart.min.js';
+            script.integrity = 'sha384-9MhbyIRcBVQiiC7FSd7T38oJNj2Zh+EfxS7/vjhBi4OOT78NlHSnzM31EZRWR1LZ';
+            script.crossOrigin = 'anonymous';
+            script.onerror = function () {
+                console.error('Chart.js could not be loaded; the history chart is unavailable.');
+            };
+            document.head.appendChild(script);
         });
     </script>
     <style>
@@ -452,15 +448,15 @@
         }
 
         .footer a {
-            color: #667eea;
-            text-decoration: none;
+            color: #fff;
+            text-decoration: underline;
+            text-decoration-color: rgba(255, 255, 255, 0.4);
             font-weight: 500;
-            transition: color 0.2s;
+            transition: text-decoration-color 0.2s;
         }
 
         .footer a:hover {
-            color: #764ba2;
-            text-decoration: underline;
+            text-decoration-color: #fff;
         }
 
         .footer-divider {
@@ -750,7 +746,7 @@
         }
 
         body.dark-mode .footer a {
-            color: #818cf8;
+            color: #c7d2fe;
         }
 
         body.dark-mode table th {
@@ -1415,7 +1411,8 @@
                 <div style="color: #666; margin-bottom: 15px;">
                     Overview of all instances where MASTER state switched between Pi-hole nodes.
                 </div>
-                <table id="failover-table" style="width: 100%; border-collapse: collapse;">
+                <div style="overflow-x: auto; -webkit-overflow-scrolling: touch;">
+                <table id="failover-table" style="width: 100%; min-width: 520px; border-collapse: collapse;">
                     <thead>
                         <tr style="background: #f3f4f6; text-align: left;">
                             <th style="padding: 12px; border-bottom: 2px solid #e5e7eb;">Date &amp; Time</th>
@@ -1427,11 +1424,12 @@
                     <tbody id="failover-body">
                         <tr>
                             <td colspan="4" style="padding: 20px; text-align: center; color: #9ca3af;">
-                                Laden...
+                                Loading...
                             </td>
                         </tr>
                     </tbody>
                 </table>
+                </div>
             </div>
         </div>
 
@@ -1668,9 +1666,14 @@
         }
 
         // Load dark mode preference
-        if (localStorage.getItem('darkMode') === 'enabled') {
+        // Saved choice first, otherwise follow the system setting
+        if ((localStorage.getItem('darkMode') ?? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'enabled' : 'disabled')) === 'enabled') {
             document.body.classList.add('dark-mode');
-            document.getElementById('dark-mode-icon').textContent = '☀️';
+            const darkIcon = document.getElementById('dark-mode-icon');
+            if (darkIcon) darkIcon.textContent = '☀️';
+            else document.addEventListener('DOMContentLoaded', () => {
+                document.getElementById('dark-mode-icon').textContent = '☀️';
+            });
         }
 
         // Update notification functionality
@@ -1884,22 +1887,19 @@
             const indicator = document.getElementById('dhcp-indicator');
             const indicatorLabel = document.getElementById('dhcp-indicator-label');
             const leasesPill = document.getElementById('leases-pill');
+            // Without DHCP failover (DNS-only) the DHCP pills are hidden
+            indicator.style.display = dhcpEnabled ? '' : 'none';
+            leasesPill.style.display = dhcpEnabled ? '' : 'none';
             if (dhcpEnabled) {
                 indicator.classList.add('active');
                 indicator.title = 'DHCP failover is active (auto-detected)';
                 indicatorLabel.textContent = 'DHCP';
-                leasesPill.classList.remove('dimmed');
-            } else {
-                indicator.classList.remove('active');
-                indicator.title = 'DHCP not in use (auto-detected)';
-                indicatorLabel.textContent = 'DHCP N/A';
-                leasesPill.classList.add('dimmed');
             }
             window._dhcpFailoverEnabled = dhcpEnabled;
 
             // Handle timestamp - server sends UTC, convert to browser's local time
             const timestamp = new Date(data.timestamp + ' UTC');
-            document.getElementById('last-update').textContent = timestamp.toLocaleString('nl-NL', {
+            document.getElementById('last-update').textContent = timestamp.toLocaleString(undefined, {
                 hour: '2-digit',
                 minute: '2-digit',
                 second: '2-digit'
@@ -2067,10 +2067,10 @@
                     <div class="status-dot ${serverOffline ? 'unknown' : (!nodeData.dns ? 'offline' : (nodeData.dns_latency_ms !== null && nodeData.dns_latency_ms !== undefined && nodeData.dns_latency_ms > dnsWarnMs ? 'warning' : 'online'))}"></div>
                     <span>${serverOffline ? 'DNS (?)' : (!nodeData.dns ? 'DNS Failing' : (nodeData.dns_latency_ms !== null && nodeData.dns_latency_ms !== undefined && nodeData.dns_latency_ms > dnsWarnMs ? `DNS Slow (${nodeData.dns_latency_ms} ms)` : 'DNS Resolving'))}</span>
                 </div>
-                <div class="status-item" title="${dhcpTooltip}">
+                ${dhcpMonitoring ? `<div class="status-item" title="${dhcpTooltip}">
                     ${dhcpDot}
                     <span>${dhcpLabel}</span>
-                </div>
+                </div>` : ''}
             `;
 
             // Pi-hole stats (queries, blocked, clients)
@@ -2079,9 +2079,9 @@
                 if (serverOffline || !nodeData.pihole) {
                     statsEl.innerHTML = '';
                 } else {
-                    const q = (nodeData.queries || 0).toLocaleString('nl-NL');
-                    const b = (nodeData.blocked || 0).toLocaleString('nl-NL');
-                    const c = (nodeData.clients || 0).toLocaleString('nl-NL');
+                    const q = (nodeData.queries || 0).toLocaleString(undefined);
+                    const b = (nodeData.blocked || 0).toLocaleString(undefined);
+                    const c = (nodeData.clients || 0).toLocaleString(undefined);
                     const pct = nodeData.queries > 0
                         ? ((nodeData.blocked / nodeData.queries) * 100).toFixed(1) + '%'
                         : '0%';
@@ -2171,7 +2171,7 @@
 
             const labels = limitedData.map(d => {
                 const date = new Date(d.time + ' UTC');
-                return date.toLocaleString('nl-NL', {
+                return date.toLocaleString(undefined, {
                     month: 'short', day: 'numeric',
                     hour: '2-digit', minute: '2-digit'
                 });
@@ -2229,7 +2229,7 @@
             };
 
             // Tooltip: master state per point (uses cached node names)
-            const nodeNames = window._nodeNames || { 1: 'Pi-Hole Node 1', 2: 'Pi-Hole Node 2' };
+            const nodeNames = window._nodeNames || { 1: 'Pi-hole 1', 2: 'Pi-hole 2' };
             const nodeEmojis = ['', '🟢', '🟠', '🔵', '🟣'];
             const masterLabels = limitedData.map(d => {
                 let masterIdx = 0;
@@ -2242,9 +2242,12 @@
                 }
                 if (masterIdx === 0) return '🔴 No MASTER detected';
                 const emoji = nodeEmojis[masterIdx] || '⚪';
-                const name = nodeNames[masterIdx] || 'Pi-Hole Node ' + masterIdx;
+                const name = nodeNames[masterIdx] || 'Pi-hole ' + masterIdx;
                 return `${emoji} ${name} is MASTER`;
             });
+
+            // DNS-only: the chart shows only which node was MASTER
+            const showLeases = window._dhcpFailoverEnabled !== false;
 
             chart = new Chart(ctx, {
                 type: 'line',
@@ -2254,6 +2257,7 @@
                     datasets: [
                         {
                             label: 'DHCP Leases',
+                            hidden: !showLeases,
                             data: limitedData.map(d => d.dhcp_leases || 0),
                             borderColor: '#6366f1',
                             backgroundColor: isDark
@@ -2276,6 +2280,7 @@
                     },
                     scales: {
                         y: {
+                            display: showLeases,
                             beginAtZero: true,
                             suggestedMax: maxLeases * 1.15,
                             title: {
@@ -2309,21 +2314,22 @@
                                 usePointStyle: true,
                                 padding: 16,
                                 generateLabels: function () {
-                                    const names = window._nodeNames || { 1: 'Pi-Hole Node 1', 2: 'Pi-Hole Node 2' };
-                                    const emojis = ['', '🟢', '🟠', '🔵', '🟣'];
+                                    const names = window._nodeNames || { 1: 'Pi-hole 1', 2: 'Pi-hole 2' };
                                     const items = Object.entries(names)
                                         .sort((a, b) => parseInt(a[0]) - parseInt(b[0]))
                                         .map(([idx, name]) => {
                                             idx = parseInt(idx);
                                             const palette = nodeChartColors[idx] || fallbackColor;
                                             return {
-                                                text: (emojis[idx] || '⚪') + ' ' + name + ' is MASTER',
+                                                text: name + ' is MASTER',
                                                 fillStyle: palette.legend,
                                                 strokeStyle: 'transparent',
                                                 pointStyle: 'rectRounded'
                                             };
                                         });
-                                    items.push({ text: 'DHCP Leases', fillStyle: '#6366f1', strokeStyle: '#6366f1', pointStyle: 'line', lineWidth: 2 });
+                                    if (showLeases) {
+                                        items.push({ text: 'DHCP Leases', fillStyle: '#6366f1', strokeStyle: '#6366f1', pointStyle: 'line', lineWidth: 2 });
+                                    }
                                     return items;
                                 }
                             }
@@ -2386,7 +2392,7 @@
 
                         return `
                             <tr style="${rowStyle}">
-                                <td style="padding: 12px;">${eventDate.toLocaleString('nl-NL')}</td>
+                                <td style="padding: 12px;">${eventDate.toLocaleString(undefined)}</td>
                                 <td style="padding: 12px;">${isRecovery ? '✅ ' : '🔄 '}${escapeHtml(event.description)}</td>
                                 <td style="padding: 12px;">
                                     <span style="padding: 4px 12px; border-radius: 12px; font-size: 13px; font-weight: 600; ${badgeStyle}">
@@ -2411,8 +2417,8 @@
                 // Update events list
                 const eventsList = document.getElementById('events-list');
                 if (otherEvents.length === 0) {
-                    eventsList.innerHTML = '<p style="color: #666;">Geen recente system events...</p>';
-                    document.getElementById('events-summary').textContent = 'Geen recente events';
+                    eventsList.innerHTML = '<p style="color: #666;">No recent system events.</p>';
+                    document.getElementById('events-summary').textContent = 'No recent events';
                     return;
                 }
 
@@ -2422,7 +2428,7 @@
                         <div class="event-content">
                             <div>${escapeHtml(event.description)}</div>
                         </div>
-                        <div class="event-time">${new Date(event.timestamp + ' UTC').toLocaleString('nl-NL')}</div>
+                        <div class="event-time">${new Date(event.timestamp + ' UTC').toLocaleString(undefined)}</div>
                     </div>
                 `).join('');
 
@@ -2655,10 +2661,13 @@
             if (event.key === 'Escape') { closeCommandModal(); }
         });
 
-        function waitForChart() {
+        // Resolves when Chart.js is available, or after timeoutMs without it,
+        // so a missing chart library never blocks the rest of the dashboard.
+        function waitForChart(timeoutMs = 5000) {
             return new Promise(resolve => {
+                const started = Date.now();
                 const check = () => {
-                    if (typeof Chart !== 'undefined') {
+                    if (typeof Chart !== 'undefined' || Date.now() - started > timeoutMs) {
                         resolve();
                         return;
                     }
@@ -2688,12 +2697,12 @@
 
         async function initializeApp() {
             await loadClientConfig();
-            await waitForChart();
-
-
-            fetchStatus();
-            loadHistory(24, null);
+            // Status first: it renders the node cards and provides the node
+            // names that the chart legend uses.
+            await fetchStatus();
             loadEvents();
+            await waitForChart();
+            loadHistory(24, null);
             initCollapseState();
             loadCommandAvailability();
             setTimeout(checkForUpdates, 5000);

@@ -126,7 +126,8 @@
     </main>
 
     <script>
-        if (localStorage.getItem('darkMode') === 'enabled') {
+        // Saved choice first, otherwise follow the system setting
+        if ((localStorage.getItem('darkMode') ?? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'enabled' : 'disabled')) === 'enabled') {
             document.body.classList.add('dark-mode');
         }
 

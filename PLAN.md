@@ -2,7 +2,7 @@
 
 **Last Updated:** 2026-11-29
 **Active Branch:** `develop`
-**Current Version:** 0.32.0
+**Current Version:** 0.33.0
 
 This is the single source of truth for active work, priorities, and future design
 work. Completed release details belong in `CHANGELOG.md`; operational guidance
@@ -85,8 +85,9 @@ Remaining release evidence:
 - [ ] Manually test VIP failover and failback across every configured node.
 - [ ] Record end-to-end DNS continuity, DHCP ownership, debounce, and paired
       notification behavior during the manual failover scenarios.
-- [ ] Record dashboard behavior at desktop and mobile breakpoints with two and
-      three nodes.
+- [x] Review dashboard, settings and login at desktop and mobile breakpoints,
+      light and dark, DHCP and DNS-only, with three nodes (0.33.0).
+- [ ] Repeat the dashboard check on the real cluster after the update.
 - [x] Uninstall removes everything the installer creates (0.32.0, enforced by
       `tests/test_uninstall_manifest.py`).
 - [ ] Complete dedicated upgrade, rollback, and uninstall guidance, then audit all

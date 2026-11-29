@@ -2159,6 +2159,10 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
                 check=True,
             )
             subprocess.run(
+                ["sudo", "cp", "dashboard/chart.min.js", "/opt/pihole-monitor/"],
+                check=True,
+            )
+            subprocess.run(
                 ["sudo", "cp", "VERSION", "/opt/pihole-monitor/VERSION"],
                 check=True,
             )
@@ -2197,7 +2201,7 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
             subprocess.run(["sudo", "chmod", "755", "/opt/pihole-monitor"], check=True)
 
             # Application files: 644 pihole-monitor:pihole-monitor
-            for file in ["monitor.py", "index.html", "settings.html", "login.html"]:
+            for file in ["monitor.py", "index.html", "settings.html", "login.html", "chart.min.js"]:
                 subprocess.run(
                     [
                         "sudo",
@@ -2385,6 +2389,7 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
                     f"{staging_dir}/settings.html",
                 ),
                 ("dashboard/login.html", f"{staging_dir}/login.html"),
+                ("dashboard/chart.min.js", f"{staging_dir}/chart.min.js"),
                 (
                     "generated_configs/monitor.env",
                     f"{staging_dir}/monitor.env",
@@ -2464,6 +2469,7 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
                 f"{S}cp {staging_dir}/index.html /opt/pihole-monitor/",
                 f"{S}cp {staging_dir}/settings.html /opt/pihole-monitor/",
                 f"{S}cp {staging_dir}/login.html /opt/pihole-monitor/",
+                f"{S}cp {staging_dir}/chart.min.js /opt/pihole-monitor/",
                 f"{S}cp {staging_dir}/monitor.env /opt/pihole-monitor/.env",
                 f"{S}cp {staging_dir}/pihole-monitor.service /etc/systemd/system/",
                 f"{S}cp {staging_dir}/VERSION /opt/VERSION",
@@ -2567,7 +2573,7 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
             perms_commands = [
                 f"{S}chown -R pihole-monitor:pihole-monitor /opt/pihole-monitor",
                 f"{S}chmod 755 /opt/pihole-monitor",
-                f"{S}chmod 644 /opt/pihole-monitor/*.py /opt/pihole-monitor/*.html",
+                f"{S}chmod 644 /opt/pihole-monitor/*.py /opt/pihole-monitor/*.html /opt/pihole-monitor/*.js",
                 f"{S}chmod 600 /opt/pihole-monitor/.env",
                 f"{S}chmod 755 -R /opt/pihole-monitor/venv",
                 f"{S}chmod 700 /opt/pihole-monitor/.ssh",

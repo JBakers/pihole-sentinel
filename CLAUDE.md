@@ -2,7 +2,7 @@
 
 **Last Updated:** 2026-11-29
 
-**Version:** 0.32.0
+**Version:** 0.33.0
 
 **Project:** Pi-hole Sentinel - High Availability for Pi-hole
 **Audit Status:** ✅ Production Ready (Score: 89/100 - Excellent)
@@ -381,6 +381,7 @@ pihole-sentinel/
 │   ├── index.html                 # Dashboard UI
 │   ├── settings.html              # Settings UI
 │   ├── login.html                 # Login page
+│   ├── chart.min.js               # Bundled Chart.js 3.9.1 (served at /static/chart.min.js)
 │   ├── sentinel_rollout.py        # Root updater: verified one-click update rollout
 │   └── .env.example               # Environment template
 ├── keepalived/scripts/             # Installed to /usr/local/bin on every node
