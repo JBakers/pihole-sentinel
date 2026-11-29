@@ -20,6 +20,24 @@ sys.path.insert(0, str(project_root))
 
 
 # ============================================================================
+# SSH host key verification (install.py)
+# ============================================================================
+
+
+@pytest.fixture(autouse=True)
+def _trust_host_keys(request, monkeypatch):
+    """Installer tests mock SSH; don't run ssh-keyscan or prompt for fingerprints.
+
+    Tests marked ``real_host_keys`` exercise the real verification instead.
+    """
+    if request.node.get_closest_marker("real_host_keys"):
+        return
+    import install
+
+    monkeypatch.setattr(install, "ensure_host_key", lambda *args, **kwargs: True)
+
+
+# ============================================================================
 # Session-scoped fixtures (run once per test session)
 # ============================================================================
 

@@ -280,6 +280,36 @@ class TestPushDhcpConfig:
         assert result is False
 
     @pytest.mark.asyncio
+    async def test_push_checks_host_keys_strictly(self, monitor, tmp_path):
+        """The push only trusts the verified known_hosts next to the key."""
+        ssh_key = tmp_path / "id_pihole_sentinel"
+        ssh_key.write_text("fake-key")
+        monitor.CONFIG["ssh"]["key_path"] = str(ssh_key)
+        mock_proc = AsyncMock()
+        mock_proc.returncode = 0
+        mock_proc.communicate = AsyncMock(return_value=(b"", b""))
+        with patch('asyncio.create_subprocess_exec', return_value=mock_proc) as mock_exec:
+            await monitor._push_dhcp_config(True)
+        argv = mock_exec.call_args[0]
+        assert "StrictHostKeyChecking=yes" in argv
+        assert f"UserKnownHostsFile={tmp_path / 'known_hosts'}" in argv
+        assert not any("accept-new" in str(a) for a in argv)
+
+    @pytest.mark.asyncio
+    async def test_push_explains_unknown_host_key(self, monitor, tmp_path, caplog):
+        """A refused host key gets a clear message pointing to the installer."""
+        ssh_key = tmp_path / "id_pihole_sentinel"
+        ssh_key.write_text("fake-key")
+        monitor.CONFIG["ssh"]["key_path"] = str(ssh_key)
+        mock_proc = AsyncMock()
+        mock_proc.returncode = 255
+        mock_proc.communicate = AsyncMock(return_value=(b"", b"Host key verification failed."))
+        with patch('asyncio.create_subprocess_exec', return_value=mock_proc):
+            with caplog.at_level("ERROR"):
+                assert await monitor._push_dhcp_config(True) is False
+        assert "host key is unknown or changed" in caplog.text
+
+    @pytest.mark.asyncio
     async def test_push_timeout_returns_false(self, monitor, tmp_path):
         """SSH timeout returns False."""
         ssh_key = tmp_path / "id_pihole_sentinel"

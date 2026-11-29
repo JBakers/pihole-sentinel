@@ -404,7 +404,7 @@ def node_cmd(node: Dict, command: str, timeout: int) -> subprocess.CompletedProc
         "-o",
         "BatchMode=yes",
         "-o",
-        "StrictHostKeyChecking=accept-new",
+        "StrictHostKeyChecking=yes",
         "-o",
         f"UserKnownHostsFile={KNOWN_HOSTS}",
         "-o",

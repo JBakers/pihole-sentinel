@@ -47,9 +47,26 @@ It cannot copy files or run anything else, so a compromised monitor cannot take
 over your Pi-holes. Updates only install releases signed with the project's
 release key; see [Updating](../maintenance/updating.md#security).
 
-> **Known limitation:** the installer accepts each node's SSH host key the
-> first time it connects, without checking it (`StrictHostKeyChecking=accept-new`).
-> Install on a network you trust. Verifying host keys is planned before 1.0.
+### Host key verification
+
+Every SSH connection checks the server's host key strictly
+(`StrictHostKeyChecking=yes`), so a man-in-the-middle cannot pose as one of
+your machines:
+
+- **Installer.** Before it sends any password, the installer shows the host key
+  fingerprints of every machine and asks you to confirm them. Check them on the
+  machine itself with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`. Keys
+  you already trust in `~/.ssh/known_hosts` are accepted without asking. The
+  confirmed keys are stored in `~/.ssh/pihole_sentinel_known_hosts`.
+- **Monitor and one-click updater.** They only accept the node keys the
+  installer verified, from `/opt/pihole-monitor/.ssh/known_hosts` (owned by
+  root, so the monitor service cannot add keys itself).
+- **Config sync.** Node 1 gets the verified keys of the other nodes in
+  `/root/.ssh/known_hosts`, and the other way around.
+
+A changed host key is refused everywhere. After you reinstall a machine (which
+gives it a new host key), run the installer again: it shows the new
+fingerprint and the command to remove the old key once you have checked it.
 
 ## Secrets on disk
 
