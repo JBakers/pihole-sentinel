@@ -1,607 +1,108 @@
-# Pi-hole Sentinel - Configuration Sync Setup
+# Configuration sync
 
-## Overzicht
+A failover only helps if the other Pi-holes block the same things. Config sync
+copies the configuration of node 1 to every other node, so you only have to
+change settings in one place.
 
-Deze sync oplossing zorgt ervoor dat beide Pi-hole servers altijd dezelfde configuratie hebben:
+Sync is optional. The installer asks about it. Skip it if you already use
+another sync tool such as nebula-sync (see [below](#using-nebula-sync-instead)).
 
-- ✅ Adlists (blocklists)
-- ✅ Whitelist / Blacklist
-- ✅ Regex filters
-- ✅ Groups
-- ✅ Client assignments
-- ✅ Custom DNS records
-- ✅ CNAME records
-- ✅ Pi-hole settings
-- ✅ DHCP static leases
+## How it works
 
-**Wat wordt NIET gesynchroniseerd:**
+- A systemd timer on node 1 runs `/usr/local/bin/sync-pihole-config.sh --auto`,
+  every 10 minutes by default.
+- Node 1 pushes its configuration to every other node over SSH (star topology).
+  Each node is synced on its own, so one unreachable node does not stop the rest.
+- Before changing a node, the script makes a backup on it in
+  `/root/pihole-sync-backup/` (the last 3 are kept).
+- Pi-hole on the receiving node is stopped during the copy and started again
+  afterwards. This does not cause a failover; see
+  [Architecture](../reference/architecture.md#failover-with-vrrp).
 
-- ❌ DHCP 'active' flag (beheerd door Keepalived)
-- ❌ Query logs (historische data blijft lokaal)
-- ❌ Statistics (blijven per server)
+**Always make changes on node 1.** Changes made on another node are overwritten
+at the next sync.
 
-## Architectuur
+## What is copied
 
-```
-┌─────────────────────┐         ┌─────────────────────┐
-│   Primary Pi-hole   │         │  Secondary Pi-hole  │
-│   (192.168.1.10)    │         │   (192.168.1.11)    │
-│                     │         │                     │
-│  gravity.db         │ ──────> │  gravity.db         │
-│  custom.list        │  Sync   │  custom.list        │
-│  pihole.toml        │ ──────> │  pihole.toml        │
-│                     │         │                     │
-│  [Manual Changes]   │         │  [Auto Updated]     │
-└─────────────────────┘         └─────────────────────┘
-```
+| Item                                                        | Setting in `sync.conf`   | Default |
+| ----------------------------------------------------------- | ------------------------ | ------- |
+| Gravity database: blocklists, allow/deny lists, regex, groups, clients | `SYNC_GRAVITY` | on |
+| Custom DNS records                                          | `SYNC_CUSTOM_DNS`        | on      |
+| CNAME records                                               | `SYNC_CNAME`             | on      |
+| DHCP leases                                                 | `SYNC_DHCP_LEASES`       | on      |
+| DHCP settings from `pihole.toml` (range, router, static leases) | `SYNC_CONFIG_DHCP`   | on      |
+| DNS settings from `pihole.toml` (local records, options)    | `SYNC_CONFIG_DNS`        | on      |
 
-**Sync Richting:**
+In DNS-only mode the installer always turns off the two DHCP items.
 
-- Primary → Secondary (one-way sync)
-- Maak alle wijzigingen op PRIMARY
-- Secondary wordt automatisch bijgewerkt
+These values are never copied, so each node keeps its own:
 
-## Installatie
+- the web interface password (`pwhash`)
+- whether DHCP is active (keepalived decides that)
+- the upstream DNS servers (unless `SYNC_CONFIG_DNS_EXCLUDE_UPSTREAMS=false`)
+- the DNS listening mode, the web domain and the TLS certificate
+- query logs and statistics
 
-### Stap 1: SSH Keys Configureren
+## Settings
 
-Voor automatische sync zonder wachtwoord prompts:
+The settings are in `/etc/pihole-sentinel/sync.conf` on node 1 (mode 600). A
+reinstall keeps your choices. Other settings:
 
-**Op PRIMARY (192.168.1.10):**
+| Setting                             | Default | Meaning                                              |
+| ----------------------------------- | ------- | ---------------------------------------------------- |
+| `SYNC_PEER_IPS`                     |         | The nodes to sync to, separated by spaces            |
+| `SYNC_INTERVAL_MINUTES`             | `10`    | The interval the installer set up (for reference)    |
+| `SYNC_CONFIG_DHCP_EXCLUDE_ACTIVE`   | `true`  | Keep each node's own DHCP on/off state               |
+| `SYNC_CONFIG_DNS_EXCLUDE_UPSTREAMS` | `true`  | Keep each node's own upstream DNS servers            |
+| `SYNC_RESTART_FTL`                  | `true`  | Stop and start Pi-hole on the receiving node         |
+| `SYNC_MAX_BACKUPS`                  | `3`     | How many backups to keep on each node (1 to 100)     |
 
-```bash
-# Genereer SSH key als deze nog niet bestaat
-if [ ! -f ~/.ssh/id_rsa ]; then
-    ssh-keygen -t rsa -b 4096 -f ~/.ssh/id_rsa -N ""
-fi
+To change the interval, run the installer again, or edit `OnCalendar` in
+`/etc/systemd/system/pihole-sync.timer` and run `systemctl daemon-reload`.
 
-# Kopieer key naar secondary
-ssh-copy-id root@192.168.1.11
-
-# Test verbinding
-ssh root@192.168.1.11 "echo 'SSH connection successful'"
-```
-
-**Op SECONDARY (192.168.1.11):**
+## Commands
 
 ```bash
-# Genereer SSH key
-if [ ! -f ~/.ssh/id_rsa ]; then
-    ssh-keygen -t rsa -b 4096 -f ~/.ssh/id_rsa -N ""
-fi
-
-# Kopieer key naar primary
-ssh-copy-id root@192.168.1.10
-
-# Test verbinding
-ssh root@192.168.1.10 "echo 'SSH connection successful'"
+pisen sync                                         # status, settings and last run
+sudo systemctl start pihole-sync.service           # sync now
+sudo /usr/local/bin/sync-pihole-config.sh --diff   # show differences, change nothing
+journalctl -u pihole-sync -n 50                    # log of the last runs
+systemctl list-timers pihole-sync.timer            # next planned run
+sudo systemctl disable --now pihole-sync.timer     # turn sync off
+sudo systemctl enable --now pihole-sync.timer      # turn sync on again
 ```
 
-### Stap 2: Installeer Sync Script
+## Restoring a backup
 
-The recommended approach is to use `install.py`, which deploys the sync script,
-configuration, and systemd timer automatically. For manual installation:
-
-**Op BEIDE servers (primary en secondary):**
+Every node keeps its last backups in `/root/pihole-sync-backup/` as
+`pihole-backup-<date>-<time>.tar.gz`. To restore one by hand:
 
 ```bash
-# Kopieer sync script
-scp sync-pihole-config.sh root@192.168.1.10:/usr/local/bin/
-scp sync-pihole-config.sh root@192.168.1.11:/usr/local/bin/
-
-# Maak executable
-ssh root@192.168.1.10 "chmod +x /usr/local/bin/sync-pihole-config.sh"
-ssh root@192.168.1.11 "chmod +x /usr/local/bin/sync-pihole-config.sh"
+sudo systemctl stop pihole-FTL
+sudo tar -xzf /root/pihole-sync-backup/pihole-backup-YYYYMMDD-HHMMSS.tar.gz -C /
+sudo systemctl start pihole-FTL
 ```
 
-The sync script loads IPs from `/etc/keepalived/.env` (deployed by install.py)
-or `/etc/pihole-sentinel/sync.conf`. For manual setup, create the config:
+Turn the sync timer off first, or the next sync overwrites the restored files.
 
-```bash
-ssh root@192.168.1.10 "mkdir -p /etc/pihole-sentinel && cat > /etc/pihole-sentinel/sync.conf << 'EOF'
-PRIMARY_IP=192.168.1.10
-SECONDARY_IP=192.168.1.11
-EOF"
-```
+## Using nebula-sync instead
 
-### Stap 3: Installeer Automatische Sync (Optioneel)
+Pi-hole Sentinel works next to [nebula-sync](https://github.com/lovelaze/nebula-sync)
+or a similar tool. Answer **no** to config sync in the installer. If Pi-hole
+runs DHCP with failover, make sure the other tool does not copy the DHCP
+`active` flag, because keepalived switches that per node. For nebula-sync:
 
-Voor automatische sync elke 6 uur:
-
-**Alleen op PRIMARY (192.168.1.10):**
-
-```bash
-# Kopieer systemd service files
-scp systemd/pihole-sync.service root@192.168.1.10:/etc/systemd/system/
-scp systemd/pihole-sync.timer root@192.168.1.10:/etc/systemd/system/
-
-# Reload systemd
-ssh root@192.168.1.10 "systemctl daemon-reload"
-
-# Enable en start timer
-ssh root@192.168.1.10 "systemctl enable pihole-sync.timer"
-ssh root@192.168.1.10 "systemctl start pihole-sync.timer"
-
-# Check status
-ssh root@192.168.1.10 "systemctl status pihole-sync.timer"
-```
-
-### Stap 4: Eerste Sync
-
-**Initiële synchronisatie van PRIMARY naar SECONDARY:**
-
-```bash
-# Op primary (node type is auto-detected from /etc/keepalived/.env)
-ssh root@192.168.1.10
-/usr/local/bin/sync-pihole-config.sh
-
-# Or specify node type explicitly
-/usr/local/bin/sync-pihole-config.sh primary
-```
-
-## Gebruik
-
-### Handmatige Sync
-
-**Op PRIMARY - Push configuratie naar secondary:**
-
-```bash
-/usr/local/bin/sync-pihole-config.sh
-# Kies optie 1: Sync TO secondary
-```
-
-**Op SECONDARY - Pull configuratie van primary:**
-
-```bash
-/usr/local/bin/sync-pihole-config.sh
-# Kies optie 1: Sync FROM primary
-```
-
-### Check Sync Status
-
-**Vergelijk configuraties:**
-
-```bash
-# Op beide servers
-/usr/local/bin/sync-pihole-config.sh --diff
-```
-
-Output voorbeeld:
-
-```
-Configuration Comparison:
-=========================
-Item                  Primary  Secondary
-----                 -------  ---------
-Adlists                   12         12
-Whitelist                 45         45
-Blacklist                  8          8
-
-Configurations are IN SYNC
-```
-
-### Automatische Sync
-
-Als je de systemd timer hebt geïnstalleerd:
-
-**Check timer status:**
-
-```bash
-systemctl status pihole-sync.timer
-```
-
-**Check laatste sync:**
-
-```bash
-journalctl -u pihole-sync.service -n 50
-```
-
-**Forceer een sync nu:**
-
-```bash
-systemctl start pihole-sync.service
-```
-
-**Check volgende geplande sync:**
-
-```bash
-systemctl list-timers pihole-sync.timer
-```
-
-## Workflow
-
-### Wijzigingen Aanbrengen
-
-**Altijd wijzigingen maken op PRIMARY:**
-
-1. **Via Web Interface:**
-    - Login op http://192.168.1.10/admin
-    - Maak wijzigingen (add blocklist, whitelist domain, etc.)
-    - Sla op
-
-2. **Sync naar Secondary:**
-
-    ```bash
-    # Automatisch (als timer actief is)
-    # OF handmatig:
-    ssh root@192.168.1.10 "/usr/local/bin/sync-pihole-config.sh --auto"
-    ```
-
-3. **Verificatie:**
-    ```bash
-    # Check of wijzigingen zijn overgenomen
-    ssh root@192.168.1.11 "pihole -q example.com"
-    ```
-
-### Voorbeelden
-
-**Voorbeeld 1: Nieuwe Blocklist Toevoegen**
-
-```bash
-# 1. Op primary - add via web interface of CLI
-ssh root@192.168.1.10
-pihole -a addlist "https://example.com/blocklist.txt"
-pihole -g  # Update gravity
-
-# 2. Sync naar secondary
-/usr/local/bin/sync-pihole-config.sh --auto
-
-# 3. Verify op secondary
-ssh root@192.168.1.11
-pihole -q -adlists
-```
-
-**Voorbeeld 2: Domain Whitelisten**
-
-```bash
-# 1. Op primary
-ssh root@192.168.1.10
-pihole -w example.com
-
-# 2. Sync
-/usr/local/bin/sync-pihole-config.sh --auto
-
-# 3. Test op secondary
-ssh root@192.168.1.11
-pihole -q example.com  # Should show as whitelisted
-```
-
-**Voorbeeld 3: Custom DNS Record**
-
-```bash
-# 1. Op primary - edit /etc/pihole/custom.list
-ssh root@192.168.1.10
-echo "192.168.1.100 myserver.local" >> /etc/pihole/custom.list
-systemctl restart pihole-FTL
-
-# 2. Sync
-/usr/local/bin/sync-pihole-config.sh --auto
-
-# 3. Test op secondary
-ssh root@192.168.1.11
-dig @localhost myserver.local
-```
-
-## Backup en Restore
-
-### Automatische Backups
-
-Het sync script maakt automatisch backups voor elke sync:
-
-- Locatie: `/root/pihole-sync-backup/`
-- Behoudt laatste 5 backups
-- Backup bevat: gravity.db, custom.list, pihole.toml
-
-**Lijst backups:**
-
-```bash
-ls -lh /root/pihole-sync-backup/
-```
-
-### Handmatige Backup
-
-**Create backup:**
-
-```bash
-# Via web interface: Settings → Teleporter → Backup
-
-# Via CLI:
-pihole -a -t
-# Saved to: /etc/pihole/
-```
-
-### Restore van Backup
-
-**Als sync fout gaat:**
-
-```bash
-# Automatic restore (script detecteert problemen)
-# Gebeurt automatisch als Pi-hole niet start na sync
-
-# Manual restore:
-cd /root/pihole-sync-backup
-tar xzf pihole-backup-YYYYMMDD-HHMMSS.tar.gz -C /
-systemctl restart pihole-FTL
+```yaml
+SYNC_CONFIG_DHCP=true
+SYNC_CONFIG_DHCP_EXCLUDE=active
 ```
 
 ## Troubleshooting
 
-### Sync Faalt
-
-**Probleem:** "Cannot connect to secondary Pi-hole"
-
-**Oplossing:**
-
-```bash
-# Test SSH connectie
-ssh root@192.168.1.11 "echo OK"
-
-# Herinstalleer SSH key
-ssh-copy-id root@192.168.1.11
-
-# Check firewall
-ssh root@192.168.1.11 "iptables -L"
-```
-
-**Probleem:** "Failed to sync gravity.db"
-
-**Oplossing:**
-
-```bash
-# Check of Pi-hole draait
-ssh root@192.168.1.11 "systemctl status pihole-FTL"
-
-# Check disk space
-ssh root@192.168.1.11 "df -h"
-
-# Check permissions
-ssh root@192.168.1.11 "ls -la /etc/pihole/gravity.db"
-```
-
-### Secondary Start Niet Na Sync
-
-**Automatische restore:**
-
-```bash
-# Script restore automatisch van laatste backup
-# Check logs:
-journalctl -u pihole-sync.service -n 50
-```
-
-**Handmatige restore:**
-
-```bash
-ssh root@192.168.1.11
-cd /root/pihole-sync-backup
-ls -lt  # Find latest backup
-tar xzf pihole-backup-YYYYMMDD-HHMMSS.tar.gz -C /
-systemctl restart pihole-FTL
-```
-
-### Configuraties Out of Sync
-
-**Check verschillen:**
-
-```bash
-# Op beide servers
-/usr/local/bin/sync-pihole-config.sh --diff
-```
-
-**Forceer volledige sync:**
-
-```bash
-# Op primary
-/usr/local/bin/sync-pihole-config.sh --auto
-```
-
-**Als secondary volledig corrupt:**
-
-```bash
-# Stop secondary
-ssh root@192.168.1.11 "systemctl stop pihole-FTL"
-
-# Remove databases
-ssh root@192.168.1.11 "rm /etc/pihole/gravity.db"
-
-# Sync from primary
-ssh root@192.168.1.10 "/usr/local/bin/sync-pihole-config.sh --auto"
-
-# Rebuild gravity on secondary
-ssh root@192.168.1.11 "pihole -g"
-```
-
-## Monitoring
-
-### Check Sync Logs
-
-**Laatste sync:**
-
-```bash
-journalctl -u pihole-sync.service -n 50
-```
-
-**Real-time monitoring:**
-
-```bash
-journalctl -u pihole-sync.service -f
-```
-
-**Sync geschiedenis:**
-
-```bash
-journalctl -u pihole-sync.service --since "24 hours ago"
-```
-
-### Sync Status Dashboard
-
-Je kunt de sync status toevoegen aan je monitoring dashboard:
-
-**Check laatste sync tijd:**
-
-```bash
-# Op primary
-systemctl show pihole-sync.timer | grep LastTriggerUSec
-```
-
-**Check volgende sync:**
-
-```bash
-systemctl list-timers pihole-sync.timer
-```
-
-## Geavanceerde Configuratie
-
-### Sync Frequentie Aanpassen
-
-**Edit timer:**
-
-```bash
-systemctl edit pihole-sync.timer
-```
-
-**Voorbeelden:**
-
-```ini
-# Elk uur
-[Timer]
-OnCalendar=hourly
-
-# Elke dag om 3:00 AM
-[Timer]
-OnCalendar=daily
-OnCalendar=*-*-* 03:00:00
-
-# Elke 30 minuten
-[Timer]
-OnCalendar=*:0/30
-```
-
-**Herlaad na wijziging:**
-
-```bash
-systemctl daemon-reload
-systemctl restart pihole-sync.timer
-```
-
-### Custom Sync Items
-
-**Edit sync script om meer/minder te syncen:**
-
-```bash
-nano /usr/local/bin/sync-pihole-config.sh
-```
-
-**Bijvoorbeeld: Ook DNS logs syncen (niet aanbevolen):**
-
-```bash
-# Add in sync_from_primary() function:
-rsync -avz --progress "root@${PRIMARY_IP}:${PIHOLE_DIR}/pihole-FTL.db" "${PIHOLE_DIR}/"
-```
-
-### Sync Notificaties
-
-**Email notificatie bij sync problemen:**
-
-```bash
-# Installeer mail tools
-apt install mailutils
-
-# Edit service file:
-systemctl edit pihole-sync.service
-```
-
-```ini
-[Service]
-OnFailure=notify-email@%n.service
-```
-
-## Best Practices
-
-### Do's ✅
-
-1. **Altijd wijzigingen op PRIMARY maken**
-2. **Test sync eerst handmatig** voordat je timer activeert
-3. **Monitor sync logs** regelmatig
-4. **Backup before major changes**
-5. **Test failover na sync wijzigingen**
-6. **Documenteer custom configuraties**
-
-### Don'ts ❌
-
-1. **Nooit wijzigingen op SECONDARY maken** (worden overschreven)
-2. **Geen DHCP via sync** (moet lokaal beheerd worden)
-3. **Geen sync tijdens Pi-hole updates** (kan conflicts geven)
-4. **Niet te frequent syncen** (verhoogt load)
-
-## Maintenance
-
-### Wekelijks
-
-- Check sync logs voor errors
-- Verify configuraties zijn in sync
-- Test handmatige failover
-
-### Maandelijks
-
-- Review backup disk usage
-- Clean old backups if needed
-- Update sync script als nieuwe versie beschikbaar
-
-### Bij Updates
-
-**Voor Pi-hole update:**
-
-```bash
-# 1. Stop automatische sync
-systemctl stop pihole-sync.timer
-
-# 2. Update beide servers
-ssh root@192.168.1.10 "pihole -up"
-ssh root@192.168.1.11 "pihole -up"
-
-# 3. Manual sync test
-ssh root@192.168.1.10 "/usr/local/bin/sync-pihole-config.sh --auto"
-
-# 4. Re-enable timer
-systemctl start pihole-sync.timer
-```
-
-## Integration met Monitor Dashboard
-
-De monitor kan sync status ook tonen. Voeg toe aan `monitor.py`:
-
-```python
-async def check_sync_status():
-    """Check if Pi-holes are in sync"""
-    # Compare adlist counts
-    primary_count = await query_db(PRIMARY_IP, "SELECT COUNT(*) FROM adlist")
-    secondary_count = await query_db(SECONDARY_IP, "SELECT COUNT(*) FROM adlist")
-
-    return {
-        "in_sync": primary_count == secondary_count,
-        "primary_count": primary_count,
-        "secondary_count": secondary_count
-    }
-```
-
-## Support
-
-Voor problemen met sync:
-
-1. Check `/root/pihole-sync-backup/` voor backups
-2. Review `journalctl -u pihole-sync.service`
-3. Test SSH connectie tussen servers
-4. Verify disk space en permissions
-5. Restore van backup indien nodig
-
-## Conclusie
-
-Met deze sync setup:
-
-- ✅ Beide Pi-holes hebben altijd dezelfde configuratie
-- ✅ Wijzigingen hoef je maar 1x te maken
-- ✅ Automatische backup voor elke sync
-- ✅ Eenvoudig te monitoren
-- ✅ Betrouwbare configuratie management
-
-**Geniet van je gesynchroniseerde Pi-hole HA setup!** 🚀
+- **Sync fails to connect:** node 1 must reach every other node over SSH as
+  root with the sync key. Test with `sudo ssh root@<node-ip> true` on node 1.
+  Running the installer again sets up the keys again.
+- **A node does not start after a sync:** look at `journalctl -u pihole-FTL` on
+  that node and restore the last backup (above).
+- **Nodes block different things:** a change was probably made on another node
+  than node 1. Make it on node 1 and sync now.

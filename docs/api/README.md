@@ -1001,9 +1001,10 @@ sudo systemctl restart pihole-monitor
 
 ### CORS Configuration
 
-By default, API access is restricted to localhost. For remote access, edit `/opt/pihole-monitor/monitor.py` (lines 154-167) to add your IP to the `allow_origins` list.
-
-See [README.md - Remote Dashboard Access](README.md#remote-dashboard-access) for details.
+CORS only affects other web pages that call the API from a browser. The
+dashboard itself and scripts using `curl` or `pisen` are not affected, from any
+address. See [Security](../reference/security.md) for HTTPS and reverse proxy
+setup.
 
 ---
 
@@ -1011,8 +1012,8 @@ See [README.md - Remote Dashboard Access](README.md#remote-dashboard-access) for
 
 For questions or issues:
 
-- **Documentation:** [README.md](README.md)
-- **Troubleshooting:** [README.md#troubleshooting](README.md#troubleshooting)
+- **Documentation:** [Documentation index](../README.md)
+- **Troubleshooting:** [Troubleshooting](../troubleshooting.md)
 - **Issues:** https://github.com/JBakers/pihole-sentinel/issues
 
 ---

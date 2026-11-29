@@ -2,7 +2,7 @@
 
 **Last Updated:** 2026-11-29
 **Active Branch:** `develop`
-**Current Version:** 0.33.0
+**Current Version:** 0.34.0
 
 This is the single source of truth for active work, priorities, and future design
 work. Completed release details belong in `CHANGELOG.md`; operational guidance
@@ -90,8 +90,16 @@ Remaining release evidence:
 - [ ] Repeat the dashboard check on the real cluster after the update.
 - [x] Uninstall removes everything the installer creates (0.32.0, enforced by
       `tests/test_uninstall_manifest.py`).
-- [ ] Complete dedicated upgrade, rollback, and uninstall guidance, then audit all
-      installation lifecycle documentation against a clean supported host.
+- [x] Rewrite the README (short, why first) and move the details into docs/:
+      operations, notifications, uninstalling, troubleshooting, architecture,
+      security; sync guide rewritten in English (documentation, after 0.33.0).
+- [ ] Audit the installation lifecycle documentation against a clean supported
+      host (during the install -> update -> uninstall run below).
+- [ ] Bug: `sync-pihole-config.sh` pushes the whole `pihole.toml` when either
+      `SYNC_CONFIG_DHCP` or `SYNC_CONFIG_DNS` is on. With DNS sync off, upstreams
+      and listeningMode are then overwritten; with DHCP sync off, the `[dhcp]`
+      section is still copied. Only the enabled sections should be copied.
+- [x] Pi-hole DHCP hands out the virtual IP as DNS server (0.34.0).
 - [ ] Run install -> "Update all" -> uninstall -> reinstall once on a clean test
       host and record the result.
 - [x] Add SHA-256 checksums to release artifacts (signed `SHA256SUMS`, 0.30.0).

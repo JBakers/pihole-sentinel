@@ -493,6 +493,34 @@ class TestDnsOnlyMode:
             await monitor._enforce_dns_only_mode()
         mock_push.assert_not_called()
 
+    @pytest.mark.asyncio
+    async def test_reapply_pushes_true_when_failover_on(self, monitor):
+        monitor.CONFIG["dhcp_mode"] = "auto"
+        monitor._dhcp_auto_detected = True
+        with patch.object(monitor, "_push_dhcp_config", new_callable=AsyncMock,
+                          return_value=True) as mock_push:
+            await monitor._reapply_dhcp_failover()
+        mock_push.assert_called_once_with(True)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mode,detected", [("auto", False), ("disabled", True)])
+    async def test_reapply_noop_without_failover(self, monitor, mode, detected):
+        monitor.CONFIG["dhcp_mode"] = mode
+        monitor._dhcp_auto_detected = detected
+        with patch.object(monitor, "_push_dhcp_config", new_callable=AsyncMock) as mock_push:
+            await monitor._reapply_dhcp_failover()
+        mock_push.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_reapply_logs_warning_on_failure(self, monitor):
+        monitor.CONFIG["dhcp_mode"] = "auto"
+        monitor._dhcp_auto_detected = True
+        with patch.object(monitor, "_push_dhcp_config", new_callable=AsyncMock,
+                          return_value=False):
+            with patch.object(monitor, "log_event", new_callable=AsyncMock) as mock_log:
+                await monitor._reapply_dhcp_failover()
+        assert mock_log.call_args[0][0] == "warning"
+
     def test_invalid_mode_falls_back_to_auto(self, monkeypatch, tmp_path):
         monkeypatch.setenv("DHCP_MODE", "bogus")
         monkeypatch.setenv("DB_PATH", str(tmp_path / "m.db"))

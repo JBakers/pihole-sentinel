@@ -91,8 +91,9 @@ Trade-offs, documented on purpose:
 
 ## First time: enable one-click updates
 
-Versions before 0.30.0 have no updater. Install 0.30.0 once with the installer
-(see [Upgrading](../../README.md#upgrading)). The installer then:
+Versions before 0.30.0 have no updater. Install 0.30.0 or newer once with the
+installer (see [Manual upgrade](#manual-upgrade-with-the-installer)). The
+installer then:
 
 - installs `minisign` on the monitor and on every node
 - installs `/usr/local/bin/sentinel-update` and the signing key on every node,
@@ -100,6 +101,27 @@ Versions before 0.30.0 have no updater. Install 0.30.0 once with the installer
 - installs the updater service and path unit on the monitor
 
 From then on every newer release can be installed with the button.
+
+## Manual upgrade with the installer
+
+You can always upgrade by running the installer of the new release, for
+example from a version before 0.30.0 or when the dashboard cannot reach GitHub.
+`/opt/pihole-monitor` is not a git checkout, so `git pull` there does not work.
+
+```bash
+curl -fL --show-error -o pihole-sentinel.tar.gz https://github.com/JBakers/pihole-sentinel/releases/latest/download/pihole-sentinel.tar.gz
+tar -xzf pihole-sentinel.tar.gz
+cd pihole-sentinel/
+sudo python3 install.py
+# Choose: 1. Full deploy via SSH
+```
+
+The installer asks for the SSH and Pi-hole passwords again, but keeps:
+
+- the dashboard password (you can choose to change it) and the API key
+- notification settings and the history database
+- your choices in `/etc/pihole-sentinel/sync.conf`
+  (in DNS-only mode, DHCP lease and DHCP config sync are always turned off)
 
 ## For maintainers: signing releases
 

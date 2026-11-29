@@ -200,6 +200,6 @@ deactivate
 ## Documentation
 
 - [README.md](../../README.md) - Project overview
-- [Existing Setup](../installation/existing-setup.md) - Existing Pi-hole HA setup
+- [Documentation index](../README.md) - All user documentation
 - [Configuration Sync](../maintenance/sync.md) - Sync configuration guide
 - [CHANGELOG.md](../../CHANGELOG.md) - Version history
