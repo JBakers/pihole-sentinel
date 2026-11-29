@@ -1319,7 +1319,8 @@ async def security_headers(request: Request, call_next):
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; "
-        "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; "
+        # jsdelivr: Chart.js fallback (SRI-pinned) and the /docs Swagger UI
+        "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
         "style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data:; "
         "connect-src 'self'; "
@@ -1374,6 +1375,19 @@ async def serve_login(request: Request):
     if session_valid(request.cookies.get(SESSION_COOKIE)):
         return RedirectResponse(url="/", status_code=303)
     return _serve_page("login.html", request, require_login=False)
+
+
+@app.get("/static/chart.min.js", include_in_schema=False)
+async def serve_chart_js():
+    """Serve the bundled Chart.js, so the dashboard needs no CDN or internet."""
+    path = os.path.join(_dashboard_dir, "chart.min.js")
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="chart.min.js not installed")
+    return FileResponse(
+        path,
+        media_type="application/javascript",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 
 class LoginRequest(BaseModel):
@@ -2095,6 +2109,7 @@ async def check_pihole_simple(ip: str, password: str, check_dhcp: bool = True) -
         # Use global session pool instead of creating new session each time
         session = await get_http_session()
         sid = None
+        auth_status = None
 
         try:
             async with session.post(
@@ -2102,6 +2117,7 @@ async def check_pihole_simple(ip: str, password: str, check_dhcp: bool = True) -
                 json={"password": password},
                 timeout=aiohttp.ClientTimeout(total=10),
             ) as auth_resp:
+                auth_status = auth_resp.status
                 if auth_resp.status == 200:
                     auth_data = await auth_resp.json()
                     # Pi-hole v6 returns sid within a session object
@@ -2112,7 +2128,15 @@ async def check_pihole_simple(ip: str, password: str, check_dhcp: bool = True) -
             return result
 
         if not sid:
-            logger.warning(f"Could not get session ID for {ip}. Check password.")
+            if auth_status == 401:
+                logger.warning(
+                    f"Pi-hole API login refused for {ip}: wrong password in the monitor .env?"
+                )
+            else:
+                # Usually FTL is down or restarting while the web port answers
+                logger.warning(
+                    f"Pi-hole API login failed for {ip} (HTTP {auth_status}); FTL may be down"
+                )
             return result
 
         headers = {"X-FTL-SID": sid}

@@ -1,3 +1,57 @@
+## [0.33.0] - 2026-11-29
+
+### Fixed
+
+- **The dashboard showed no Pi-hole nodes at all when the browser could not
+  reach the Chart.js CDN** (no internet on the monitor's network, a blocked
+  CDN, or a privacy extension): it waited for the chart library forever
+  before loading anything. The node cards now load first, and the dashboard
+  waits at most 5 seconds for the chart.
+- The chart legend could show "Pi-Hole Node 1/2" and leave out the third
+  node, because the chart was drawn before the node names were known.
+- The settings page threw an error and did not show the right theme icon
+  when dark mode was on before the page finished loading.
+- The event checkboxes on the settings page were drawn above their labels
+  instead of next to them.
+- The failover table no longer runs off the screen on phones; it scrolls
+  sideways.
+- "Fault Events" said "both nodes down"; it now says "all nodes down".
+- Dutch texts in the English interface ("Laden...", "Geen recente events")
+  and the fixed Dutch number and date format: numbers and dates now follow
+  the browser's language.
+- The monitor log said "Check password" every poll when a Pi-hole's FTL was
+  down. It now says "login refused ... wrong password?" only on HTTP 401 and
+  "FTL may be down" otherwise.
+
+### Improved
+
+- Chart.js 3.9.1 is bundled with the monitor (`dashboard/chart.min.js`,
+  served at `/static/chart.min.js`), so the dashboard works without internet.
+  The installer and the one-click update install it. The jsdelivr copy,
+  pinned with the same SRI hash, is only a fallback for a monitor updated
+  from an older release.
+- **DNS-only mode** (or auto mode without DHCP on the Pi-holes): the DHCP
+  lease and DHCP status pills, the DHCP row on every node card and the DHCP
+  lease line in the history chart are hidden instead of showing "N/A".
+- Dashboard, settings and login follow the system dark-mode setting until
+  you pick a theme with the toggle.
+- The settings page is now called "Settings" and starts with a read-only
+  **System** card: version, DHCP mode, DHCP failover state, and nodes where
+  the DHCP setting could not be applied yet.
+- Settings header buttons have one size and wrap on phones instead of
+  stacking full-width.
+- Chart legend without duplicate colour dots; footer links readable on the
+  purple background.
+- `dashboard/.env.example` documents `DASHBOARD_PASSWORD_HASH` (and how to
+  set it), `SESSION_TTL_DAYS` and `BIND_PORT`.
+
+### Security
+
+- The Content-Security-Policy no longer allows scripts from
+  `cdnjs.cloudflare.com`; only jsdelivr stays, for the SRI-pinned Chart.js
+  fallback and the `/docs` Swagger UI.
+- The browser no longer contacts a CDN on every dashboard load.
+
 ## [0.32.0] - 2026-11-29
 
 ### Improved
