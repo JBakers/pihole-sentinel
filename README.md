@@ -8,7 +8,7 @@
 
 _Automatic failover • Real-time monitoring • Seamless DNS/DHCP redundancy_
 
-**Current development version:** `0.31.0`
+**Current development version:** `0.32.0`
 
 [![Version](https://img.shields.io/github/v/release/JBakers/pihole-sentinel?include_prereleases&label=version&color=blue)](https://github.com/JBakers/pihole-sentinel/releases)
 [![License](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
@@ -388,12 +388,21 @@ sudo python3 install.py
 # Choose: 4. Uninstall Pi-hole Sentinel from all servers
 ```
 
-The uninstaller will:
+The uninstaller removes **everything** Pi-hole Sentinel installed, so a later
+install always starts clean:
 
-- Ask for SSH access details (no Pi-hole passwords needed)
-- Stop and disable `pihole-monitor` and `keepalived` on all servers
-- Remove all Sentinel-managed files (`/opt/pihole-monitor`, keepalived configs, scripts)
-- Leave Pi-hole itself completely untouched
+- Monitor: service, dashboard, history database, notification settings, updater
+- Nodes: keepalived config, health-check scripts, config sync (script, timer,
+  `sync.conf`), node updater, `pisen`, logs and backups
+- Sentinel's SSH keys in `authorized_keys` on every host, and the installer's own
+  keys and generated configs on the machine you run it from
+
+Pi-hole itself is never touched. The `keepalived` package stays installed but is
+stopped and disabled. Each host reports any file it could not remove.
+
+To clean a single machine, run `sudo python3 install.py --uninstall` on it. Add
+`--keep-configs` to save your settings to `/root/pihole-sentinel-config-<timestamp>/`
+first, or `--dry-run` to see the exact script without running it.
 
 ---
 

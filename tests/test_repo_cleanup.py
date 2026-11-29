@@ -41,3 +41,29 @@ def test_removed_files_stay_removed():
         "dashboard/.env.test",
     ]:
         assert not (REPO_ROOT / path).exists(), path
+
+
+def test_pre_1_0_archived_files_stay_removed():
+    """Removed in 0.32.0; retrievable from the git history (see CHANGELOG)."""
+    for path in [
+        ".github/copilot-instructions.md",
+        ".github/MERGE_FLOW.md",
+        "docs/development/container-architecture-poc.md",
+    ]:
+        assert not (REPO_ROOT / path).exists(), path
+
+
+def test_release_tarball_excludes_development_files():
+    attrs = (REPO_ROOT / ".gitattributes").read_text()
+    for entry in [
+        "tests/",
+        "docker/",
+        "docker-compose.test.yml",
+        "docker-compose.test-nnode.yml",
+        "Dockerfile.dev",
+        ".github/",
+        "docs/development/",
+        "CLAUDE.md",
+        "PLAN.md",
+    ]:
+        assert any(line.split()[:2] == [entry, "export-ignore"] for line in attrs.splitlines()), entry

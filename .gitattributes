@@ -19,13 +19,17 @@
 # Development & testing
 tests/                  export-ignore
 pytest.ini              export-ignore
+pyproject.toml          export-ignore
+.flake8                 export-ignore
 requirements-dev.txt    export-ignore
 Makefile                export-ignore
 .markdownlint.json      export-ignore
+docs/development/       export-ignore
 
 # Docker (dev/test only — production uses bare-metal install.py)
 docker/                 export-ignore
 docker-compose.test.yml export-ignore
+docker-compose.test-nnode.yml export-ignore
 Dockerfile.dev          export-ignore
 .dockerignore           export-ignore
 
@@ -33,11 +37,11 @@ Dockerfile.dev          export-ignore
 CLAUDE.md               export-ignore
 PLAN.md                 export-ignore
 
-# Git hooks & GitHub internals
+# Git hooks & GitHub internals (workflows, templates, community files)
 .githooks/              export-ignore
-.github/copilot-instructions.md export-ignore
-.github/scripts/        export-ignore
-.github/MERGE_FLOW.md   export-ignore
+.github/                export-ignore
+.gitattributes          export-ignore
+.gitignore              export-ignore
 
 # Branding (not needed for installation)
 logo.svg                export-ignore
