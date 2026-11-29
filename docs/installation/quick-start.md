@@ -4,11 +4,16 @@
 
 Before you begin, make sure you have:
 
-- 2 or more working Pi-holes (Pi-hole v6.0+, Debian/Ubuntu, static IPs)
-- SSH root access to all servers
-- Pi-hole web interface passwords
-- A free IP address for the VIP (Virtual IP)
-- (Optional) A separate monitor server
+- 2 or more working Pi-holes (Pi-hole v6.0+, Debian 11+ or Ubuntu 20.04+, static IPs)
+- SSH access as root, or as a user with sudo, to all servers
+- The Pi-hole web interface passwords
+- A free IP address in the same subnet for the virtual IP (VIP)
+- (Optional, recommended) A separate Debian/Ubuntu machine for the monitor
+
+Your Pi-holes can already be in use. The installer adds Sentinel next to your
+existing Pi-hole setup and does not change your blocklists or DNS settings.
+If you already sync your Pi-holes with another tool, see
+[Configuration sync](../maintenance/sync.md#using-nebula-sync-instead).
 
 ---
 
@@ -36,8 +41,14 @@ The script will interactively ask for:
 
 #### Network Configuration
 
+The installer asks for the network interface, the number of Pi-hole nodes
+(2 or more), the IP address of each node, the virtual IP and your gateway. It
+can detect your IP range, so you often only type the last number of each
+address.
+
 ```
 Network interface name [eth0]: eth0
+Number of Pi-hole nodes [2]: 2
 Pi-Hole Node 1 IP: 10.10.100.10
 Pi-Hole Node 2 IP: 10.10.100.20
 Virtual IP (VIP): 10.10.100.2
@@ -47,7 +58,7 @@ Network gateway IP: 10.10.100.1
 #### DHCP Configuration
 
 ```
-Do you use DHCP on Pi-holes? [y/N]: y
+Do you use DHCP on your Pi-holes? (Y/n): y
 ```
 
 Answer **n** when DHCP runs elsewhere (for example on your router). Sentinel
@@ -93,7 +104,7 @@ The setup script will **automatically**:
 
 - Generate and distribute SSH keys
 - Install dependencies on all servers
-- Configure keepalived on both Pi-holes
+- Configure keepalived on every Pi-hole
 - Deploy the monitor service with dashboard
 - Ask for a dashboard password (stored as a scrypt hash) and generate an API key for scripts
 - Start all services
@@ -111,7 +122,31 @@ All services deployed and started successfully!
 You can now access the dashboard at: http://10.10.100.30:8080
 ```
 
-**That's it.** Log in with the dashboard password you chose during setup.
+Log in with the dashboard password you chose during setup.
+
+### Step 4: Point your network at the virtual IP
+
+Your devices only benefit from failover when they use the virtual IP as their
+DNS server.
+
+**Your router does DHCP (DNS-only mode).** In the router's DHCP settings, set
+the DNS server to the virtual IP (`10.10.100.2` in this example). Devices pick
+it up when they renew their lease, or after a reconnect.
+
+**Pi-hole does DHCP.** Nothing to do. Pi-hole's DHCP server normally hands
+out the node's own IP as DNS server. With DHCP failover on, Sentinel adds this
+to `misc.dnsmasq_lines` on every node, so clients get the virtual IP instead:
+
+```
+# pihole-sentinel: hand out the virtual IP as DNS server
+dhcp-option=option:dns-server,10.10.100.2
+```
+
+Devices pick up the new DNS server when they renew their DHCP lease. The
+uninstaller removes these two lines again.
+
+> Avoid putting a public DNS server (such as 1.1.1.1) next to the virtual IP.
+> Many devices use both at random, and then ads and trackers get through.
 
 ---
 
@@ -123,7 +158,7 @@ You can now access the dashboard at: http://10.10.100.30:8080
 # Monitor service
 ssh root@10.10.100.30 systemctl status pihole-monitor
 
-# Keepalived on both Pi-holes
+# Keepalived on every Pi-hole
 ssh root@10.10.100.10 systemctl status keepalived
 ssh root@10.10.100.20 systemctl status keepalived
 ```
@@ -134,7 +169,8 @@ All services should show **active (running)**.
 
 Open in your browser: `http://10.10.100.30:8080`
 
-The dashboard shows real-time status of both Pi-holes, VIP location, DHCP status, and event history.
+The dashboard shows the live status of every Pi-hole, which node holds the
+VIP, DHCP status (unless DNS-only) and the event history.
 
 ### VIP Check
 
@@ -153,124 +189,22 @@ The VIP should be visible on exactly one Pi-hole (the MASTER).
 ssh root@10.10.100.10 systemctl stop pihole-FTL
 
 # Watch the dashboard — within ~30 seconds:
-# - Secondary becomes MASTER
-# - VIP moves to secondary
-# - DHCP moves to secondary (if enabled)
+# - The next node becomes MASTER
+# - The VIP moves to that node
+# - DHCP moves along (if enabled)
 
 # Restore
 ssh root@10.10.100.10 systemctl start pihole-FTL
 
-# Primary should preempt back to MASTER within ~30 seconds
+# Node 1 takes the VIP back within ~30 seconds
 ```
 
 ---
 
-## What You Get
+## Next steps
 
-### High Availability
-
-- Automatic failover (< 30 seconds)
-- DHCP failover (when enabled)
-- Automatic failback
-- VIP management via keepalived (VRRP)
-
-### Monitoring
-
-- Real-time status polling every 10 seconds
-- Automatic VIP detection (ARP-based)
-- Historical data and graphs
-- Event logging and timeline
-
-### Notifications
-
-- Telegram, Discord, Pushover, Ntfy, custom webhooks
-- Configurable per event type (failover, recovery, fault)
-- Fault debounce and paired recovery notifications
-- Snooze support
-
-### Security
-
-- Dashboard login with a password (HttpOnly session cookie), API key for scripts
-- The monitor's SSH key only works for one command on the Pi-holes (switching
-  `DHCP_ENABLED`), and only from the monitor's IP
-- CORS restricted
-- No credential exposure
-- Passwords stored as environment variables
-- Rate limiting on test endpoints
-
----
-
-## Important Endpoints
-
-### Dashboard
-
-- **Main Dashboard:** `http://<monitor-ip>:8080`
-- **Settings:** `http://<monitor-ip>:8080/settings.html`
-
-### API (with `X-API-Key` header)
-
-| Endpoint                               | Description             |
-| -------------------------------------- | ----------------------- |
-| `GET /api/status`                      | Real-time system status |
-| `GET /api/history?hours=24`            | Historical data         |
-| `GET /api/events?limit=50`             | Event timeline          |
-| `GET /api/version`                     | Current version         |
-| `GET /api/check-update`                | Check for updates       |
-| `POST /api/commands/{name}`            | Run system commands     |
-| `GET/POST /api/notifications/settings` | Notification config     |
-
-See **[API Documentation](../api/README.md)** for full details.
-
----
-
-## Troubleshooting
-
-### "Connection refused" to monitor
-
-```bash
-ssh root@10.10.100.30 systemctl status pihole-monitor
-ssh root@10.10.100.30 journalctl -u pihole-monitor -n 50
-
-# Restart if needed
-ssh root@10.10.100.30 systemctl restart pihole-monitor
-```
-
-### Failover not working
-
-```bash
-# Check keepalived on both nodes
-ssh root@10.10.100.10 systemctl status keepalived
-ssh root@10.10.100.20 systemctl status keepalived
-
-# Check VRRP traffic
-ssh root@10.10.100.10 'tcpdump -n -i any vrrp | head -20'
-
-# Both must have the same virtual_router_id
-ssh root@10.10.100.10 grep virtual_router_id /etc/keepalived/keepalived.conf
-ssh root@10.10.100.20 grep virtual_router_id /etc/keepalived/keepalived.conf
-```
-
-### DHCP not switching during failover
-
-Check the keepalived notify log:
-
-```bash
-ssh root@10.10.100.20 tail -20 /var/log/keepalived-notify.log
-```
-
-If you see "port 67 not yet bound", the DHCP control script will automatically
-restart FTL as a fallback. Verify port 67 status:
-
-```bash
-ssh root@10.10.100.20 ss -ulnp | grep :67
-```
-
----
-
-## More Information
-
-- **[Existing Setup Guide](existing-setup.md)** — Add HA to existing Pi-holes manually
-- **[Configuration Sync](../maintenance/sync.md)** — Keep Pi-holes synchronized
-- **[CLI Tool](../usage/cli-tool.md)** — `pisen` command-line utility
-- **[API Documentation](../api/README.md)** — Full API reference
-- **[Testing Guide](../development/testing.md)** — Test procedures
+- **[Notifications](../usage/notifications.md)** — get a message on failover
+- **[Daily operations](../usage/operations.md)** — logs, checks and sync control
+- **[Troubleshooting](../troubleshooting.md)** — when something does not work
+- **[Security](../reference/security.md)** — HTTPS and the security model
+- **[CLI tool](../usage/cli-tool.md)** and **[API](../api/README.md)**

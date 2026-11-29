@@ -185,8 +185,9 @@ def build_uninstall_script(roles=("monitor", "node"), keep_configs=False, peer_i
     """Return a bash script (run as root) that removes Pi-hole Sentinel.
 
     The script is idempotent and removes every manifest entry for the given
-    roles plus the "common" entries. Pi-hole itself and the keepalived package
-    are never touched. With keep_configs the settings in CONFIG_FILES are first
+    roles plus the "common" entries. The keepalived package and Pi-hole are
+    left alone, except that Sentinel's own virtual IP DNS option is removed
+    from Pi-hole's misc.dnsmasq_lines on nodes. With keep_configs the settings in CONFIG_FILES are first
     moved to /root/pihole-sentinel-config-<timestamp>/ (mode 700).
 
     peer_ips are the cluster's node IPs: authorized_keys entries that the
@@ -228,6 +229,15 @@ def build_uninstall_script(roles=("monitor", "node"), keep_configs=False, peer_i
         # Pi-hole keeps running; only the HA layer goes. The keepalived
         # package stays installed but is stopped and disabled.
         lines.append("systemctl disable --now keepalived >/dev/null 2>&1 || true")
+    if "node" in roles:
+        # The only change Sentinel makes to Pi-hole's config: its own two lines
+        # in misc.dnsmasq_lines (the virtual IP as DHCP DNS server). Without the
+        # virtual IP they would send DHCP clients to a dead address.
+        lines += [
+            "if [ -x /usr/local/bin/dhcp_control.sh ]; then",
+            "    /usr/local/bin/dhcp_control.sh remove-dns-option || failed=1",
+            "fi",
+        ]
     lines.append("echo 'Removing files...'")
     # Globs must stay unquoted to expand; manifest paths contain no spaces.
     for path in files:
@@ -3409,7 +3419,8 @@ WantedBy=timers.target
 
         Each host runs the same generated script (build_uninstall_script),
         which removes everything in INSTALL_MANIFEST and reports leftovers.
-        Pi-hole itself and the keepalived package are never touched. When all
+        Pi-hole (apart from Sentinel's own DNS option line) and the keepalived
+        package are left alone. When all
         hosts are clean, the installer's own SSH keys and generated configs on
         this machine are removed too, so the next install starts from scratch.
         """

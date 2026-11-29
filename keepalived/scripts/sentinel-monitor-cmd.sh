@@ -9,7 +9,8 @@
 # below are allowed; everything else is refused and logged.
 #
 # Allowed:
-#   set-dhcp true|false   write DHCP_ENABLED to /etc/keepalived/.env
+#   set-dhcp true|false   write DHCP_ENABLED to /etc/keepalived/.env (true also
+#                         sets the virtual IP DNS option via dhcp_control.sh)
 #   update <X.Y.Z>        install that signed release (sentinel-update apply)
 #   update-status         report version, VIP and health (sentinel-update status)
 #   update-rollback       restore the previous scripts (sentinel-update rollback)
@@ -26,6 +27,7 @@ set -u
 
 SELF="/usr/local/bin/sentinel-monitor-cmd"
 UPDATER="/usr/local/bin/sentinel-update"
+DHCP_CONTROL="/usr/local/bin/dhcp_control.sh"
 ENV_FILE="/etc/keepalived/.env"
 
 log() {
@@ -97,4 +99,12 @@ else
 fi
 
 log "DHCP_ENABLED set to ${value} by the monitor"
+
+# DHCP failover turned on: let Pi-hole's DHCP hand out the virtual IP as DNS
+# server right away, not only at the next VRRP state change
+if [ "$value" = "true" ] && [ -x "$DHCP_CONTROL" ]; then
+    env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+        "$DHCP_CONTROL" dns-option >/dev/null 2>&1 \
+        || log "Could not set the virtual IP DNS option"
+fi
 exit 0

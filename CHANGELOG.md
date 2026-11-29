@@ -1,3 +1,40 @@
+## [0.34.0] - 2026-11-29
+
+### New
+
+- **Pi-hole's DHCP now hands out the virtual IP as DNS server.** Before, it
+  handed out the IP of the node itself, so clients lost DNS when that node went
+  down, despite the failover. With DHCP failover on, every node now gets two
+  lines in Pi-hole's `misc.dnsmasq_lines`: a marker comment and
+  `dhcp-option=option:dns-server,<VIP>`. `dhcp_control.sh` sets them on every
+  VRRP state change (only when missing or when the VIP changed) and never
+  changes other lines there. Devices pick up the virtual IP at their next DHCP
+  lease renewal.
+- `sentinel-monitor-cmd set-dhcp true` sets the option right away, and the
+  monitor sends `set-dhcp true` once at startup when DHCP failover is on. So
+  existing installs get the option after the one-click update, which restarts
+  the monitor last.
+- The uninstaller removes Sentinel's two lines again (and nothing else from
+  Pi-hole's config), so DHCP clients are not sent to a virtual IP that no
+  longer exists.
+
+### Documentation
+
+- The README is rewritten: short, with why to use Pi-hole Sentinel first, a
+  dashboard screenshot, a four-step quick start and links to the details.
+- The details moved to new pages in `docs/`: daily operations, notifications,
+  uninstalling, troubleshooting, architecture and security (including HTTPS
+  with a reverse proxy).
+- The configuration sync guide is rewritten in English and matches the
+  current star-topology sync.
+- The quick start guide covers any number of nodes and explains how clients
+  get the virtual IP as DNS server, with router DHCP and with Pi-hole DHCP.
+- The outdated manual two-node guide `docs/installation/existing-setup.md` is
+  removed; the installer covers existing Pi-holes.
+- Corrected failover times (about 3 seconds when a node goes down, about 30
+  seconds when only Pi-hole FTL stops) and the description of the restricted
+  monitor key, which now also covers updates.
+
 ## [0.33.0] - 2026-11-29
 
 ### Fixed
