@@ -1,8 +1,8 @@
 # Pi-hole Sentinel Development Plan
 
-**Last Updated:** 2026-11-28
+**Last Updated:** 2026-11-29
 **Active Branch:** `develop`
-**Current Version:** 0.31.0
+**Current Version:** 0.32.0
 
 This is the single source of truth for active work, priorities, and future design
 work. Completed release details belong in `CHANGELOG.md`; operational guidance
@@ -87,10 +87,15 @@ Remaining release evidence:
       notification behavior during the manual failover scenarios.
 - [ ] Record dashboard behavior at desktop and mobile breakpoints with two and
       three nodes.
+- [x] Uninstall removes everything the installer creates (0.32.0, enforced by
+      `tests/test_uninstall_manifest.py`).
 - [ ] Complete dedicated upgrade, rollback, and uninstall guidance, then audit all
       installation lifecycle documentation against a clean supported host.
-- [ ] Add SHA-256 checksums to release artifacts and verify the release workflow,
-      version metadata, generated tarballs, and tag against a release candidate.
+- [ ] Run install -> "Update all" -> uninstall -> reinstall once on a clean test
+      host and record the result.
+- [x] Add SHA-256 checksums to release artifacts (signed `SHA256SUMS`, 0.30.0).
+- [ ] Verify the release workflow, version metadata, generated tarballs, and tag
+      against a release candidate.
 - [ ] Record an explicit go/no-go decision before the owner promotes `develop` to
       `main` as v1.0.0.
 
@@ -133,8 +138,15 @@ Before implementation resumes:
 - [ ] Add N-node container integration and failure-recovery tests.
 - [ ] Decide whether sidecar mode replaces or complements bare-metal deployment.
 
-See `docs/development/container-architecture-poc.md` for proven components, open
-design questions, and restoration instructions.
+Proven in the PoC: keepalived in a sidecar container beside a Pi-hole container,
+a sync agent with health/state/gravity endpoints, and VRRP election with VIP
+movement in Docker Compose. To resume, branch from the tag instead of restoring
+the old long-lived branch:
+
+```bash
+git switch -c feature/container-architecture-v2 \
+  archive/container-architecture-poc-2026-08-31
+```
 
 ## Completed and Archived Work
 

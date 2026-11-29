@@ -1,3 +1,56 @@
+## [0.32.0] - 2026-11-29
+
+### Improved
+
+- **Uninstall now removes everything**, so a reinstall always starts clean.
+  All three uninstall routes (setup menu "Uninstall", `install.py --uninstall`
+  on this machine, and on a remote host) run the same script, built from one
+  manifest (`INSTALL_MANIFEST` in `install.py`) of every file, directory,
+  systemd unit and user that the installer and the updaters create.
+- Each host checks afterwards that nothing is left and prints a `LEFTOVER`
+  line for anything it could not remove. The installer's own SSH keys and
+  `generated_configs/` are only removed once every host is clean, so a failed
+  uninstall can be retried.
+- `--keep-configs` now saves the settings (monitor `.env`, notification
+  settings, history database, keepalived config and `.env`, `sync.conf`) to
+  `/root/pihole-sentinel-config-<timestamp>/` (mode 700) and still removes
+  the rest. `--dry-run` prints the exact script.
+- The uninstall menu of `install.py --uninstall` is simplified to "everything
+  on this machine" or "everything on a remote host".
+
+### Fixed
+
+- Uninstall left these behind: `/usr/local/bin/pisen`, the config sync
+  (`sync-pihole-config.sh`, `pihole-sync.service`/`.timer`, `sync.conf`,
+  `/var/log/pihole-sync.log`, `/root/pihole-sync-backup`), the rest of
+  `/etc/pihole-sentinel`, the DHCP lock file, keepalived config backups, and
+  the monitor service user when uninstalling from the setup menu.
+- Uninstall from the setup menu ran its commands without `sudo` for a
+  non-root SSH user.
+
+### Security
+
+- Uninstall removes Sentinel's SSH keys from `authorized_keys` on every host:
+  the installer key (`pihole-sentinel-setup`), the restricted monitor key and
+  the node-to-node sync keys. Keys you added yourself are left alone.
+- New node-to-node sync keys are stored with the comment
+  `pihole-sentinel-sync`, so they can be found again; older entries are
+  recognised by their `from="<node IP>"` restriction.
+- The keepalived config backups that uninstall now removes held the VRRP
+  password.
+
+### Removed
+
+- Files no longer relevant to installing or running Sentinel:
+  `.github/copilot-instructions.md` (a redirect to `CLAUDE.md`),
+  `.github/MERGE_FLOW.md` (merged into `.github/BRANCH_PROTECTION.md`) and
+  `docs/development/container-architecture-poc.md` (its content is in the
+  "Future v2" section of `PLAN.md`). They remain in the git history.
+- The release tarball, which the one-click update installs, no longer
+  contains development files: `.github/`, `docs/development/`,
+  `docker-compose.test-nnode.yml`, `pyproject.toml`, `.flake8`,
+  `.gitattributes` and `.gitignore` are now `export-ignore`.
+
 ## [0.31.0] - 2026-11-28
 
 ### Improved
