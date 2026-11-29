@@ -3779,6 +3779,11 @@ _DHCP_PUSH_ERRORS = {
 }
 
 
+def _known_hosts_path() -> str:
+    """The verified known_hosts file, next to the monitor's SSH key."""
+    return os.path.join(os.path.dirname(CONFIG["ssh"]["key_path"]), "known_hosts")
+
+
 def _ssh_key_available() -> bool:
     """Check if SSH key exists for pushing config to Pi-holes."""
     return os.path.exists(CONFIG["ssh"]["key_path"])
@@ -3855,11 +3860,13 @@ async def _push_dhcp_config(enabled: bool, only_ips: Optional[set] = None) -> bo
                 key_path,
                 "-o",
                 "BatchMode=yes",
-                # accept-new: auto-accept on first connect, reject on change (MITM).
-                # If a Pi-hole is reinstalled, remove its entry from
-                # /opt/pihole-monitor/.ssh/known_hosts to restore connectivity.
+                # Only host keys the installer verified (root-owned known_hosts
+                # next to the key). Unknown or changed keys are refused; run the
+                # installer again after reinstalling a Pi-hole.
                 "-o",
-                "StrictHostKeyChecking=accept-new",
+                "StrictHostKeyChecking=yes",
+                "-o",
+                f"UserKnownHostsFile={_known_hosts_path()}",
                 "-o",
                 "ConnectTimeout=5",
                 "-p",
@@ -3879,9 +3886,15 @@ async def _push_dhcp_config(enabled: bool, only_ips: Optional[set] = None) -> bo
                     f"SSH push to {ip} failed: {_DHCP_PUSH_ERRORS[proc.returncode]}"
                 )
                 return False
-            logger.error(
-                f"SSH push to {ip} failed (rc={proc.returncode}): {stderr.decode().strip()}"
-            )
+            err = stderr.decode().strip()
+            if "Host key verification failed" in err or "HOST IDENTIFICATION HAS CHANGED" in err:
+                logger.error(
+                    f"SSH push to {ip} refused: its host key is unknown or changed "
+                    f"(not in {_known_hosts_path()}). If the Pi-hole was reinstalled, "
+                    "run the installer again to verify the new key."
+                )
+                return False
+            logger.error(f"SSH push to {ip} failed (rc={proc.returncode}): {err}")
             return False
         except asyncio.TimeoutError:
             logger.error(f"SSH push to {ip} timed out")

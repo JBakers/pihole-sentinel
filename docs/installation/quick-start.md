@@ -53,7 +53,11 @@ Pi-Hole Node 1 IP: 10.10.100.10
 Pi-Hole Node 2 IP: 10.10.100.20
 Virtual IP (VIP): 10.10.100.2
 Network gateway IP: 10.10.100.1
+VRRP router ID [51]:
 ```
+
+Keep the default VRRP router ID unless another keepalived or VRRP setup on your
+network already uses 51. Every VRRP group on a network needs its own ID.
 
 #### DHCP Configuration
 
@@ -71,6 +75,22 @@ gets `DHCP_MODE=disabled`, so it skips all DHCP checks and warnings.
 Run monitor on separate server? [y/N]: y
 Monitor server IP: 10.10.100.30
 ```
+
+#### SSH host keys
+
+Before it sends any password, the installer shows the SSH host key fingerprint
+of every machine and asks you to confirm it:
+
+```
+New host: 10.10.100.10:22
+It presents these SSH host keys:
+  ssh-ed25519            SHA256:Nd6Bs/cSjKiIthwsJJDZ7lPNN8tvpb/zQtgYh4VayhI
+Do the fingerprints match? (yes/no): yes
+```
+
+Compare it with the output of `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`
+on that machine. Machines you already trust in `~/.ssh/known_hosts` are not
+asked again.
 
 #### SSH & Passwords (one-time)
 

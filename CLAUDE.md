@@ -2,7 +2,7 @@
 
 **Last Updated:** 2026-11-29
 
-**Version:** 0.34.0
+**Version:** 0.35.0
 
 **Project:** Pi-hole Sentinel - High Availability for Pi-hole
 **Audit Status:** ✅ Production Ready (Score: 89/100 - Excellent)
@@ -633,6 +633,11 @@ The green "update available" banner has an **Update all** button. Security model
   never touches `.env`/`keepalived.conf`/`sync.conf`, does not restart keepalived, and
   rolls itself back when its health check fails.
 - Never add a code path that lets the monitor push files or arbitrary commands to nodes.
+- SSH host keys (0.35.0): every SSH/SCP call uses `StrictHostKeyChecking=yes`. The installer
+  verifies keys with `ensure_host_key()` (fingerprint prompt) into
+  `~/.ssh/pihole_sentinel_known_hosts`, and writes the verified node keys to the monitor
+  (`/opt/pihole-monitor/.ssh/known_hosts`, root-owned) and the sync nodes. Never add
+  `accept-new` or `StrictHostKeyChecking=no` (enforced by `tests/test_host_keys.py`).
 
 ### keepalived/scripts/keepalived_notify.sh
 

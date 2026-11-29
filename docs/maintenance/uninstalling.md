@@ -42,8 +42,9 @@ Useful options:
 | Monitor                   | The `pihole-monitor` service and user, `/opt/pihole-monitor` (dashboard, history database, notification settings), the updater |
 | Pi-holes                  | keepalived config and `.env`, the health-check and DHCP scripts, config sync (script, timer, `sync.conf`, backups), the node updater, logs |
 | Pi-hole config on nodes   | Only Sentinel's own two lines in `misc.dnsmasq_lines` (the virtual IP as DHCP DNS server) |
+| Pi-holes, `/root/.ssh/known_hosts` | Only the host keys of the other nodes, added for config sync |
 | Every machine             | `pisen`, `/etc/pihole-sentinel`, the release signing key, Sentinel's lines in `authorized_keys` |
-| The machine you install from | The installer's own SSH keys and generated configs                          |
+| The machine you install from | The installer's own SSH keys, its verified host keys (`~/.ssh/pihole_sentinel_known_hosts`) and generated configs |
 
 The `keepalived` package and other system packages stay installed, but
 keepalived is stopped and disabled.

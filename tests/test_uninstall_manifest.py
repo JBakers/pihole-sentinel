@@ -46,6 +46,8 @@ NOT_OURS = [
     "/etc/systemd/system",
     "/etc/keepalived",
     "/root/.ssh/id_ed25519*",
+    "/root/.ssh/known_hosts",  # shared; the uninstaller removes only the peers' entries
+    "/etc/ssh/ssh_host_ed25519_key.pub",  # the host's own key, only read (fingerprint hint)
     "/root/pihole-sentinel-config-*",  # --keep-configs backup, kept on purpose
     "/root",
 ]
