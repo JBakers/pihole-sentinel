@@ -2444,6 +2444,7 @@ _debug_overrides: dict = (
 async def monitor_loop():
     nodes = _init_nodes()
     await _enforce_dns_only_mode()
+    await _reapply_dhcp_failover()
     previous_states: dict[int, str] = {}
     previous_online: dict[int, bool] = {}
     previous_pihole: dict[int, bool] = {}
@@ -3948,6 +3949,25 @@ async def _enforce_dns_only_mode() -> None:
         await log_event(
             "warning",
             "DNS-only mode: could not set DHCP_ENABLED=false on all Pi-holes via SSH "
+            "— retrying every 5 minutes",
+        )
+
+
+async def _reapply_dhcp_failover() -> None:
+    """When DHCP failover is on, push DHCP_ENABLED=true to every node once at startup.
+
+    The push is idempotent. On the nodes, ``set-dhcp true`` also makes Pi-hole's
+    DHCP server hand out the virtual IP as DNS server, so nodes that were set up
+    or updated before that existed get it after the next monitor restart (the
+    one-click update restarts the monitor last). Failures are retried via the
+    pending queue.
+    """
+    if _dns_only_mode() or not _dhcp_auto_detected:
+        return
+    if not await _push_dhcp_config(True):
+        await log_event(
+            "warning",
+            "Could not confirm DHCP failover settings on all Pi-holes via SSH "
             "— retrying every 5 minutes",
         )
 

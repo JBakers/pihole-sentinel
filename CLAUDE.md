@@ -2,7 +2,7 @@
 
 **Last Updated:** 2026-11-29
 
-**Version:** 0.33.0
+**Version:** 0.34.0
 
 **Project:** Pi-hole Sentinel - High Availability for Pi-hole
 **Audit Status:** ✅ Production Ready (Score: 89/100 - Excellent)
@@ -647,7 +647,9 @@ The green "update available" banner has an **Update all** button. Security model
 **Important:**
 
 - Reads `$INTERFACE` from environment (no hardcoded `eth0`)
-- Calls `dhcp_control.sh` to enable/disable DHCP
+- Calls `dhcp_control.sh` to enable/disable DHCP; `dhcp_control.sh` also keeps Sentinel's
+  marked `dhcp-option=option:dns-server,<VIP>` pair in Pi-hole's `misc.dnsmasq_lines`
+  (removed again by the uninstaller; never touch other dnsmasq lines)
 - Notifications are sent by the monitor service, not by this script
 - Logs to `/var/log/keepalived-notify.log`
 
@@ -711,7 +713,9 @@ sqlite3 /opt/pihole-monitor/monitor.db \
 | [PLAN.md](PLAN.md)                                                         | 📌 Active development plan, bugs, TODOs    |
 | [CHANGELOG.md](CHANGELOG.md)                                               | Full version history                       |
 | [docs/installation/quick-start.md](docs/installation/quick-start.md)       | Installation guide                         |
-| [docs/installation/existing-setup.md](docs/installation/existing-setup.md) | Add HA to existing Pi-holes                |
+| [docs/troubleshooting.md](docs/troubleshooting.md)                         | Common problems and fixes                  |
+| [docs/reference/](docs/reference/)                                         | Architecture and security reference        |
+| [docs/usage/](docs/usage/)                                                 | Operations, notifications, CLI             |
 | [docs/development/testing.md](docs/development/testing.md)                 | Testing procedures + coverage plan         |
 | [docs/api/README.md](docs/api/README.md)                                   | API documentation                          |
 | [docs/maintenance/sync.md](docs/maintenance/sync.md)                       | Config sync                                |

@@ -5,7 +5,7 @@
 Start here:
 
 - **[Quick Start Guide](../docs/installation/quick-start.md)** — Install Pi-hole Sentinel in minutes
-- **[Existing Setup Guide](../docs/installation/existing-setup.md)** — Add Sentinel to an existing Pi-hole HA setup
+- **[Troubleshooting](../docs/troubleshooting.md)** — Common problems and fixes
 - **[CLI Reference](../docs/usage/cli-tool.md)** — `pisen` command reference
 - **[Sync Guide](../docs/maintenance/sync.md)** — Config and gravity sync
 
