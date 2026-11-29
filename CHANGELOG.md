@@ -1,3 +1,48 @@
+## [0.35.0] - 2026-11-29
+
+### Security
+
+- **SSH host keys are verified (audit item S4).** Until now every SSH
+  connection accepted an unknown host key on first contact
+  (`StrictHostKeyChecking=accept-new`), and the installer sent SSH passwords
+  to those hosts. Someone who could intercept the connection during the
+  install could have posed as a node and caught the password.
+  - The installer now shows the host key fingerprints of every machine and
+    asks you to confirm them, before it sends any password. Keys you already
+    trust in `~/.ssh/known_hosts` are accepted without asking. Confirmed keys
+    are stored in `~/.ssh/pihole_sentinel_known_hosts`, and every installer
+    SSH/SCP call checks against that file with `StrictHostKeyChecking=yes`.
+  - A changed host key is refused, with the fingerprint to check and the
+    command to remove the old key after a legitimate reinstall.
+  - The installer writes the verified node keys to the monitor
+    (`/opt/pihole-monitor/.ssh/known_hosts`, root-owned, so the service
+    cannot add keys) and to the config sync nodes (`/root/.ssh/known_hosts`),
+    instead of letting them accept whatever key answers first.
+  - The monitor's DHCP push and the one-click updater now use
+    `StrictHostKeyChecking=yes` against that file. The DHCP push used to point
+    at a known_hosts file in the service user's home directory, which does not
+    exist, so it never stored a key and accepted any host key every time.
+  - The uninstaller removes the peer keys it added from `/root/.ssh/known_hosts`
+    on the nodes, and the installer's own known_hosts file.
+
+### New
+
+- **Configurable VRRP router ID (audit item S10).** The installer asks for the
+  VRRP router ID (1 to 255, default 51, the value every earlier install used).
+  Choose another one when a second keepalived or VRRP setup on the same network
+  already uses 51; two groups with the same ID disturb each other.
+
+### Upgrading
+
+- Updating with **Update all** keeps working: the rollout from the previous
+  version stores the node keys it sees in `/opt/pihole-monitor/.ssh/known_hosts`
+  (accept-new, as before), and the new monitor checks against them from then
+  on. Run the installer once to replace them with keys you verified yourself.
+- After reinstalling a node, the monitor refuses its new host key and logs
+  "host key is unknown or changed". Run the installer again to verify it.
+- The VRRP router ID of existing installs stays 51 until you run the installer
+  and pick another one.
+
 ## [0.34.0] - 2026-11-29
 
 ### New

@@ -124,7 +124,7 @@ The installer installs keepalived and the other packages it needs.
 | [CLI tool](docs/usage/cli-tool.md) and [API](docs/api/README.md) | The `pisen` command and the REST API                   |
 
 All documentation is listed in the [documentation index](docs/README.md).
-Current development version: `0.34.0`, see the [changelog](CHANGELOG.md).
+Current development version: `0.35.0`, see the [changelog](CHANGELOG.md).
 
 ## Contributing
 

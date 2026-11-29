@@ -47,8 +47,23 @@ ip addr show | grep <VIP>
   each node (for example `eth0` or `ens18`).
 - All nodes need the same `virtual_router_id` and password, and a different
   priority (150, 140, 130, ...).
-- Is there another keepalived setup on the same network that uses router ID 51?
-  Two VRRP groups with the same ID disturb each other.
+- Is there another keepalived or VRRP setup on the same network with the same
+  router ID (51 by default)? Two VRRP groups with the same ID disturb each
+  other. Run the installer again and choose a free **VRRP router ID** (1 to 255).
+
+## "Host key verification failed" or "host key has CHANGED"
+
+Sentinel checks SSH host keys strictly. A changed key usually means the machine
+was reinstalled, but it can also mean the connection is being intercepted.
+
+1. On the machine itself, show its key:
+   `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
+2. Run the installer again. It shows the fingerprint it sees. When the two
+   match, remove the old key with the `ssh-keygen -R` command the installer
+   prints, and run the installer once more to confirm the new key.
+
+The monitor logs `its host key is unknown or changed` when it is refused; a
+reinstall with the installer gives it the new verified key.
 
 ## Failover does not happen
 

@@ -1,6 +1,6 @@
 # Pi-hole Sentinel documentation
 
-**Latest version:** `0.34.0`
+**Latest version:** `0.35.0`
 
 Start with the [main README](../README.md) for what Pi-hole Sentinel does and
 the short install steps.

@@ -10,6 +10,8 @@ This script helps you configure your Pi-hole Sentinel High Availability setup by
 4. Creating all necessary config files
 """
 
+import base64
+import hashlib
 import json
 import os
 import re
@@ -101,6 +103,169 @@ resilient dns · simple ops · keep dns up when others drop{Colors.END}{Colors.B
 Version: {_get_version_banner()}
 {Colors.END}
 """
+
+
+# ── SSH host key verification ────────────────────────────────────────────────
+# The installer only talks to hosts whose SSH host key the user confirmed. The
+# verified keys live in their own known_hosts file on the installer machine and
+# every SSH/SCP call uses StrictHostKeyChecking=yes against it, so a changed or
+# unknown key is refused instead of silently trusted (and no password is ever
+# sent to an unverified host). The same verified keys are written to the
+# monitor and to the sync nodes, which then check them strictly as well.
+SENTINEL_KNOWN_HOSTS = os.path.expanduser("~/.ssh/pihole_sentinel_known_hosts")
+MONITOR_KNOWN_HOSTS = "/opt/pihole-monitor/.ssh/known_hosts"
+DEFAULT_VRRP_ROUTER_ID = 51  # the value every install before 0.35.0 used
+USER_KNOWN_HOSTS = os.path.expanduser("~/.ssh/known_hosts")
+HOST_KEY_TYPES = "ed25519,ecdsa,rsa"
+_verified_hosts = set()
+
+
+def known_hosts_name(host, port):
+    """Name of a host in known_hosts: plain for port 22, [host]:port otherwise."""
+    return str(host) if str(port) == "22" else f"[{host}]:{port}"
+
+
+def host_key_opts(known_hosts=None):
+    """ssh options that only accept host keys from Sentinel's known_hosts file."""
+    return [
+        "-o",
+        "StrictHostKeyChecking=yes",
+        "-o",
+        f"UserKnownHostsFile={known_hosts or SENTINEL_KNOWN_HOSTS}",
+    ]
+
+
+def host_key_fingerprint(key_b64):
+    """OpenSSH SHA256 fingerprint of a base64 public key blob."""
+    digest = hashlib.sha256(base64.b64decode(key_b64)).digest()
+    return "SHA256:" + base64.b64encode(digest).decode().rstrip("=")
+
+
+def _parse_key_lines(text):
+    """Return {(type, base64)} from known_hosts or ssh-keyscan output."""
+    keys = set()
+    for line in (text or "").splitlines():
+        parts = line.split()
+        if not parts or parts[0].startswith("#") or parts[0].startswith("@") or len(parts) < 3:
+            continue
+        key_type, blob = parts[1], parts[2]
+        if re.fullmatch(r"(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521))", key_type) and re.fullmatch(
+            r"[A-Za-z0-9+/]+={0,2}", blob
+        ):
+            keys.add((key_type, blob))
+    return keys
+
+
+def known_host_keys(name, known_hosts):
+    """Keys stored for `name` in a known_hosts file (hashed entries included)."""
+    if not os.path.exists(known_hosts):
+        return set()
+    try:
+        result = subprocess.run(
+            ["ssh-keygen", "-F", name, "-f", known_hosts], capture_output=True, text=True, timeout=10
+        )
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    return _parse_key_lines(result.stdout) if result.returncode == 0 else set()
+
+
+def scan_host_keys(host, port):
+    """Fetch the host keys a server presents (ssh-keyscan). Empty on failure."""
+    try:
+        result = subprocess.run(
+            ["ssh-keyscan", "-T", "10", "-p", str(port), "-t", HOST_KEY_TYPES, "--", str(host)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    return _parse_key_lines(result.stdout)
+
+
+def append_known_hosts(known_hosts, name, keys):
+    """Add keys for `name` to a known_hosts file (created with mode 600)."""
+    directory = os.path.dirname(known_hosts)
+    if directory:
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+    fd = os.open(known_hosts, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a") as handle:
+        for key_type, blob in sorted(keys):
+            handle.write(f"{name} {key_type} {blob}\n")
+
+
+def known_hosts_lines(hosts, known_hosts=None, name_port=None):
+    """Verified known_hosts lines for (host, port) pairs, for copying to another machine.
+
+    name_port overrides the port used in the written name (the sync job always
+    connects on port 22, the monitor on the configured SSH port).
+    """
+    lines = []
+    for host, port in hosts:
+        keys = known_host_keys(known_hosts_name(host, port), known_hosts or SENTINEL_KNOWN_HOSTS)
+        name = known_hosts_name(host, name_port if name_port is not None else port)
+        lines += [f"{name} {key_type} {blob}" for key_type, blob in sorted(keys)]
+    return lines
+
+
+def ensure_host_key(host, port, known_hosts=None, ask=input):
+    """Make sure the SSH host key of host:port is verified before connecting.
+
+    Order: already in Sentinel's known_hosts (must still match), already in the
+    user's own ~/.ssh/known_hosts (copied over), otherwise show the fingerprints
+    and ask the user to compare them with the host. Returns True when trusted.
+    """
+    known_hosts = known_hosts or SENTINEL_KNOWN_HOSTS
+    cache_key = (str(host), str(port), known_hosts)
+    if cache_key in _verified_hosts:
+        return True
+    name = known_hosts_name(host, port)
+    presented = scan_host_keys(host, port)
+    if not presented:
+        print(f"{Colors.RED}✗ Could not read the SSH host key of {host}:{port} (is SSH reachable?){Colors.END}")
+        return False
+
+    for source in (known_hosts, USER_KNOWN_HOSTS):
+        trusted = known_host_keys(name, source)
+        if not trusted:
+            continue
+        if trusted & presented:
+            if source != known_hosts:
+                append_known_hosts(known_hosts, name, trusted & presented)
+                print(f"{Colors.GREEN}✓ Host key of {host} already trusted in {source}{Colors.END}")
+            _verified_hosts.add(cache_key)
+            return True
+        print(f"""
+{Colors.RED}{Colors.BOLD}✗ The SSH host key of {host}:{port} has CHANGED.{Colors.END}
+{Colors.RED}  The key it presents now does not match the one in {source}.
+  This happens after reinstalling the host, but it can also mean someone is
+  intercepting the connection. Check the fingerprint on the host itself:
+      ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+  When it is a legitimate change, remove the old key and run the installer again:
+      ssh-keygen -R '{name}' -f {source}{Colors.END}""")
+        return False
+
+    print(f"\n{Colors.CYAN}{Colors.BOLD}New host: {host}:{port}{Colors.END}")
+    print("It presents these SSH host keys:")
+    for key_type, blob in sorted(presented):
+        print(f"  {key_type:<22} {host_key_fingerprint(blob)}")
+    print(f"{Colors.YELLOW}Compare them with the host itself before you continue, for example:{Colors.END}")
+    print("  ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub")
+    try:
+        answer = ask(f"{Colors.BOLD}Do the fingerprints match? (yes/no):{Colors.END} ").strip().lower()
+    except EOFError:
+        answer = ""
+    if answer not in ("y", "yes"):
+        print(f"{Colors.RED}✗ Host key of {host} not trusted; not connecting.{Colors.END}")
+        return False
+    append_known_hosts(known_hosts, name, presented)
+    _verified_hosts.add(cache_key)
+    print(f"{Colors.GREEN}✓ Host key of {host} saved{Colors.END}")
+    return True
+
+
+class HostKeyNotTrusted(Exception):
+    """Raised when an SSH host key is not verified; nothing is sent to that host."""
 
 
 # ── Install manifest ──────────────────────────────────────────────────────────
@@ -265,6 +430,18 @@ def build_uninstall_script(roles=("monitor", "node"), keep_configs=False, peer_i
         f'    [ -f "$ak" ] && sed -i -E {sed_args} -- "$ak"',
         "done",
     ]
+    if "node" in roles and peer_ips:
+        # Host keys of the other nodes that the installer added for config sync
+        lines += [
+            "kh=/root/.ssh/known_hosts",
+            'if [ -f "$kh" ]; then',
+            '    had_old=0; [ -e "$kh.old" ] && had_old=1',
+            f"    for ip in {' '.join(q(ip) for ip in peer_ips)}; do",
+            '        ssh-keygen -R "$ip" -f "$kh" >/dev/null 2>&1 || true',
+            "    done",
+            '    [ "$had_old" = 1 ] || rm -f -- "$kh.old"',
+            "fi",
+        ]
 
     # Verify nothing is left behind
     checks = files + dirs
@@ -278,7 +455,7 @@ def build_uninstall_script(roles=("monitor", "node"), keep_configs=False, peer_i
         lines.append(f'if id {q(user)} >/dev/null 2>&1; then echo "LEFTOVER user {user}"; leftover=1; fi')
     lines += [
         'if [ "$failed" -ne 0 ] || [ "$leftover" -ne 0 ]; then exit 1; fi',
-        "echo 'Pi-hole Sentinel removed; Pi-hole itself was not touched.'",
+        "echo 'Pi-hole Sentinel removed; Pi-hole keeps running.'",
     ]
     return "\n".join(lines) + "\n"
 
@@ -354,6 +531,18 @@ class SetupConfig:
                 }
             )
         return legacy
+
+    @staticmethod
+    def validate_vrrp_router_id(value):
+        """A VRRP virtual router ID is a whole number from 1 to 255."""
+        return bool(re.fullmatch(r"[0-9]{1,3}", str(value).strip())) and 1 <= int(value) <= 255
+
+    def vrrp_router_id(self):
+        """The configured VRRP router ID (validated; default 51)."""
+        value = self.config.get("vrrp_router_id", DEFAULT_VRRP_ROUTER_ID)
+        if not self.validate_vrrp_router_id(value):
+            raise ValueError(f"Invalid VRRP router ID: {value!r}")
+        return int(value)
 
     def validate_ip(self, ip):
         """Validate IP address format and reject non-routable addresses."""
@@ -519,6 +708,38 @@ class SetupConfig:
         """
         return "" if user == "root" else "sudo -n "
 
+    def _ssh_opts(self, host, port):
+        """ssh options for host:port; the host key must be verified first."""
+        if not ensure_host_key(host, port):
+            raise HostKeyNotTrusted(f"SSH host key of {host}:{port} is not trusted")
+        return host_key_opts()
+
+    def verify_host_keys(self, servers):
+        """Verify the SSH host key of every (name, ip, user, port) before any password is sent."""
+        print(f"\n{Colors.CYAN}{Colors.BOLD}=== SSH Host Keys ==={Colors.END}")
+        print("Checking the identity of every server before sending passwords...")
+        # Check every host (no short-circuit), so all problems show at once
+        results = [ensure_host_key(ip, port) for _name, ip, _user, port in servers]
+        return all(results)
+
+    def node_known_hosts_lines(self):
+        """Verified known_hosts lines for every node, as the monitor connects to them."""
+        return known_hosts_lines([(n["ip"], n.get("ssh_port", "22")) for n in self.config.get("nodes", [])])
+
+    def known_hosts_install_cmd(self, host, lines, user="root", path="/root/.ssh/known_hosts"):
+        """Shell command that replaces host's entries in a remote known_hosts with `lines`."""
+        if not lines:
+            raise HostKeyNotTrusted(f"No verified SSH host key for {host}")
+        q = shlex.quote
+        script = (
+            f"umask 077 && mkdir -p {q(os.path.dirname(path))} && touch {q(path)} && "
+            f"had_old=0; [ -e {q(path + '.old')} ] && had_old=1; "
+            f"ssh-keygen -R {q(str(host))} -f {q(path)} >/dev/null 2>&1; "
+            f'[ "$had_old" = 1 ] || rm -f -- {q(path + ".old")}; '
+            f"printf '%s\\n' {' '.join(q(line) for line in lines)} >> {q(path)} && chmod 600 {q(path)}"
+        )
+        return f"{self._s(user)}bash -c {q(script)}"
+
     def remote_exec(self, host, user, port, command, password=None, retries=3, retry_delay=10):
         """Execute command on remote host via SSH.
 
@@ -529,8 +750,7 @@ class SetupConfig:
         import time as _time
 
         ssh_opts = [
-            "-o",
-            "StrictHostKeyChecking=accept-new",
+            *self._ssh_opts(host, port),
             "-o",
             "ConnectTimeout=30",
             "-o",
@@ -584,8 +804,7 @@ class SetupConfig:
                 self.config["ssh_key_path"],
                 "-P",
                 port,
-                "-o",
-                "StrictHostKeyChecking=accept-new",
+                *self._ssh_opts(host, port),
             ]
             return subprocess.run(cmd + [local_file, f"{user}@{host}:{remote_path}"], check=True)
         elif password:
@@ -596,8 +815,7 @@ class SetupConfig:
                 "scp",
                 "-P",
                 port,
-                "-o",
-                "StrictHostKeyChecking=accept-new",
+                *self._ssh_opts(host, port),
             ]
             env = os.environ.copy()
             env["SSHPASS"] = password
@@ -607,8 +825,7 @@ class SetupConfig:
                 "scp",
                 "-P",
                 port,
-                "-o",
-                "StrictHostKeyChecking=accept-new",
+                *self._ssh_opts(host, port),
                 "-o",
                 "BatchMode=yes",
             ]
@@ -1004,12 +1221,29 @@ class SetupConfig:
                     }
                 )
 
+            # Every VRRP group on a network needs its own router ID; a second
+            # keepalived setup with the same ID makes both groups misbehave.
+            print(
+                f"\n{Colors.CYAN}VRRP router ID: every keepalived/VRRP group on this network "
+                f"needs its own ID (1-255).{Colors.END}"
+            )
+            print("Keep the default unless another VRRP setup on your network already uses it.")
+            router_id = int(
+                self._ask_required(
+                    f"{Colors.BOLD}VRRP router ID [{DEFAULT_VRRP_ROUTER_ID}]:{Colors.END} ",
+                    self.validate_vrrp_router_id,
+                    "Must be a whole number from 1 to 255",
+                    default=str(DEFAULT_VRRP_ROUTER_ID),
+                )
+            )
+
             # Show summary
             print(f"\n{Colors.GREEN}✓ IP Configuration:{Colors.END}")
             for node in nodes:
                 print(f"  {node['name']:<20} {node['ip']}  " f"(priority {node['priority']}, {node['state']})")
             print(f"  {'Virtual IP (VIP)':<20} {vip}")
             print(f"  {'Network gateway':<20} {gateway}")
+            print(f"  {'VRRP router ID':<20} {router_id}")
 
             confirm = input(f"\n{Colors.BOLD}Is this correct? (Y/n):{Colors.END} ").strip().lower()
             if confirm == "n":
@@ -1024,6 +1258,7 @@ class SetupConfig:
                     "vip": vip,
                     "gateway": gateway,
                     "netmask": netmask,
+                    "vrrp_router_id": router_id,
                 }
             )
             break
@@ -1275,12 +1510,6 @@ class SetupConfig:
             print(f"{Colors.RED}✗ Failed to generate SSH key: {e}{Colors.END}")
             return None
 
-        print(
-            f"\n{Colors.YELLOW}⚠ Security note: SSH host key verification uses accept-new (first connection accepted, changes rejected).{Colors.END}"
-        )
-        print(f"{Colors.YELLOW}  This setup script does not verify remote host keys. Only run this on a{Colors.END}")
-        print(f"{Colors.YELLOW}  trusted network. A man-in-the-middle attack could intercept credentials.{Colors.END}")
-
         return ssh_key_path
 
     def distribute_ssh_key(self, host, user, port, password, key_path):
@@ -1302,8 +1531,7 @@ class SetupConfig:
                 "ssh",
                 "-p",
                 port,
-                "-o",
-                "StrictHostKeyChecking=accept-new",
+                *self._ssh_opts(host, port),
                 "-o",
                 "ConnectTimeout=10",
                 f"{user}@{host}",
@@ -1322,8 +1550,7 @@ class SetupConfig:
                     key_path,
                     "-p",
                     port,
-                    "-o",
-                    "StrictHostKeyChecking=accept-new",
+                    *self._ssh_opts(host, port),
                     "-o",
                     "BatchMode=yes",
                     "-o",
@@ -1388,8 +1615,7 @@ class SetupConfig:
                     "ssh",
                     "-p",
                     src_p,
-                    "-o",
-                    "StrictHostKeyChecking=accept-new",
+                    *self._ssh_opts(src, src_p),
                     "-o",
                     "ConnectTimeout=10",
                 ]
@@ -1419,13 +1645,14 @@ class SetupConfig:
                     dst_p,
                     "HOME=/root; " + self.authorized_keys_install_cmd(pub_key, options),
                 )
-                # Accept host key on source so first sync doesn't hang on prompt
+                # Give the source the destination's verified host key, so the
+                # sync job (ssh root@<ip>, port 22) checks it instead of
+                # trusting whatever answers on first contact.
                 self.remote_exec(
                     src,
                     src_u,
                     src_p,
-                    f"ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 "
-                    f'{dst_u}@{dst} "echo ok" >/dev/null 2>&1 || true',
+                    self.known_hosts_install_cmd(dst, known_hosts_lines([(dst, dst_p)], name_port=22), user=src_u),
                 )
                 print(f"{Colors.GREEN}✓{Colors.END}")
             return True
@@ -1543,10 +1770,6 @@ class SetupConfig:
             self.config["monitor_ssh_user"] = ssh_user
             self.config["monitor_ssh_port"] = ssh_port
 
-        print(f"\n{Colors.CYAN}Now we'll ask for SSH passwords to setup passwordless access.{Colors.END}")
-        print(f"{Colors.CYAN}Passwords are only needed once to distribute SSH keys.{Colors.END}")
-
-        # Collect passwords for all servers
         servers = []
         if self.config["separate_monitor"]:
             servers.append(
@@ -1560,6 +1783,15 @@ class SetupConfig:
         for node in nodes:
             servers.append((f"node{node['index']}", node["ip"], node["ssh_user"], node["ssh_port"]))
 
+        # Verify every host key first: no password goes to an unverified host
+        if not self.verify_host_keys(servers):
+            print(f"\n{Colors.RED}Not every SSH host key is trusted. Exiting.{Colors.END}")
+            sys.exit(1)
+
+        print(f"\n{Colors.CYAN}Now we'll ask for SSH passwords to setup passwordless access.{Colors.END}")
+        print(f"{Colors.CYAN}Passwords are only needed once to distribute SSH keys.{Colors.END}")
+
+        # Collect passwords for all servers
         passwords = {}
         same_pw = (
             input(f"\n{Colors.BOLD}Use the same SSH password for all servers? (Y/n):{Colors.END} ").strip().lower()
@@ -1823,7 +2055,7 @@ vrrp_script chk_dhcp_service {{
 vrrp_instance VI_1 {{
     state {node['state']}
     interface {self.config['interface']}
-    virtual_router_id 51
+    virtual_router_id {self.vrrp_router_id()}
     priority {node['priority']}
     advert_int 1
 
@@ -1883,8 +2115,7 @@ DHCP_ENABLED={'true' if self.config.get('dhcp_enabled', False) else 'false'}
                     str(port),
                     "-o",
                     "BatchMode=yes",
-                    "-o",
-                    "StrictHostKeyChecking=accept-new",
+                    *self._ssh_opts(host, port),
                     "-o",
                     "ConnectTimeout=10",
                     f"{user}@{host}",
@@ -2283,6 +2514,29 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
                     ],
                     check=True,
                 )
+                # Verified node host keys: the monitor checks them strictly.
+                # Root-owned, so the service cannot add keys itself.
+                with tempfile.NamedTemporaryFile("w", delete=False) as tmp:
+                    tmp.write("\n".join(self.node_known_hosts_lines()) + "\n")
+                    tmp_known_hosts = tmp.name
+                try:
+                    subprocess.run(
+                        [
+                            "sudo",
+                            "install",
+                            "-o",
+                            "root",
+                            "-g",
+                            "root",
+                            "-m",
+                            "644",
+                            tmp_known_hosts,
+                            MONITOR_KNOWN_HOSTS,
+                        ],
+                        check=True,
+                    )
+                finally:
+                    os.unlink(tmp_known_hosts)
 
             # Write initial DHCP state to system settings (merge, never overwrite)
             if not self.config.get("dhcp_enabled", True):
@@ -2520,6 +2774,15 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
                     f"{S}rm -f {staging_dir}/id_pihole_sentinel",
                     password,
                 )
+                # Verified node host keys for the monitor's strict SSH checks
+                known = " ".join(shlex.quote(line) for line in self.node_known_hosts_lines())
+                self.remote_exec(
+                    host,
+                    user,
+                    port,
+                    f"{S}bash -c " + shlex.quote(f"printf '%s\\n' {known} > {MONITOR_KNOWN_HOSTS}"),
+                    password,
+                )
 
             # Write initial DHCP state to system settings (merge, never overwrite)
             if not self.config.get("dhcp_enabled", True):
@@ -2536,8 +2799,7 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
                             self.config.get("ssh_key_path", ""),
                             "-p",
                             str(port),
-                            "-o",
-                            "StrictHostKeyChecking=accept-new",
+                            *self._ssh_opts(host, port),
                             f"{user}@{host}",
                             "cat /opt/pihole-monitor/notify_settings.json 2>/dev/null || echo '{}'",
                         ],
@@ -2588,6 +2850,9 @@ SSH_KEY_PATH=/opt/pihole-monitor/.ssh/id_pihole_sentinel
                 f"{S}chmod 755 -R /opt/pihole-monitor/venv",
                 f"{S}chmod 700 /opt/pihole-monitor/.ssh",
                 f"{S}chmod 600 /opt/pihole-monitor/.ssh/id_pihole_sentinel",
+                # Root-owned: the service reads the verified host keys but cannot add any
+                f"if [ -f {MONITOR_KNOWN_HOSTS} ]; then {S}chown root:root {MONITOR_KNOWN_HOSTS} && "
+                f"{S}chmod 644 {MONITOR_KNOWN_HOSTS}; fi",
                 f"{S}chown root:root /etc/systemd/system/pihole-monitor.service",
                 f"{S}chmod 644 /etc/systemd/system/pihole-monitor.service",
                 # The monitor no longer writes here. Keep the directory root-owned:
@@ -3193,8 +3458,7 @@ WantedBy=timers.target
                             self.config["ssh_key_path"],
                             "-p",
                             port,
-                            "-o",
-                            "StrictHostKeyChecking=accept-new",
+                            *self._ssh_opts(host, port),
                             f"{user}@{host}",
                             check_cmd,
                         ],
@@ -3212,8 +3476,7 @@ WantedBy=timers.target
                             "ssh",
                             "-p",
                             port,
-                            "-o",
-                            "StrictHostKeyChecking=accept-new",
+                            *self._ssh_opts(host, port),
                             f"{user}@{host}",
                             check_cmd,
                         ],
@@ -3228,8 +3491,7 @@ WantedBy=timers.target
                             "ssh",
                             "-p",
                             port,
-                            "-o",
-                            "StrictHostKeyChecking=accept-new",
+                            *self._ssh_opts(host, port),
                             "-o",
                             "BatchMode=yes",
                             f"{user}@{host}",
@@ -3495,6 +3757,9 @@ WantedBy=timers.target
             for path in (key, f"{key}.pub"):
                 if os.path.exists(path):
                     os.remove(path)
+        if os.path.exists(SENTINEL_KNOWN_HOSTS):
+            os.remove(SENTINEL_KNOWN_HOSTS)
+        _verified_hosts.clear()
         self.config["ssh_key_path"] = None
         if os.path.exists("generated_configs"):
             self.cleanup_sensitive_files()
@@ -3599,7 +3864,10 @@ class Uninstaller:
             print(script)
             return True
 
-        ssh_opts = ["-p", port, "-o", "StrictHostKeyChecking=accept-new"]
+        if not ensure_host_key(host, port):
+            print(f"{Colors.RED}⚠️  Not uninstalling from {host}: its SSH host key is not trusted{Colors.END}")
+            return False
+        ssh_opts = ["-p", port] + host_key_opts()
         env = None
         if ssh_key:
             ssh_cmd = ["ssh", "-i", ssh_key] + ssh_opts

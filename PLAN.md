@@ -2,7 +2,7 @@
 
 **Last Updated:** 2026-11-29
 **Active Branch:** `develop`
-**Current Version:** 0.34.0
+**Current Version:** 0.35.0
 
 This is the single source of truth for active work, priorities, and future design
 work. Completed release details belong in `CHANGELOG.md`; operational guidance
@@ -42,8 +42,8 @@ Fixed: S1, S2, S7, S8, S11, U1, U3, U5 (0.27.3 and 0.28.0). Still open:
 
 - [ ] U2: `pisen upgrade` for in-place upgrades without the full installer.
 - [ ] U6: installer support for a non-root sudo user end to end.
-- [ ] S4: verify SSH host key fingerprints instead of `StrictHostKeyChecking=no`.
-- [ ] S10: configurable VRRP router ID to avoid clashes on shared networks.
+- [x] S4: verify SSH host key fingerprints (installer asks, everything else checks strictly; 0.35.0).
+- [x] S10: configurable VRRP router ID to avoid clashes on shared networks (0.35.0).
 - [ ] S3, S5, S6, U8, U4, U7, S9, U9: see the audit document.
 
 ## Branch and Release Model
