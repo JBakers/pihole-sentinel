@@ -47,3 +47,6 @@ PLAN.md                 export-ignore
 logo.svg                export-ignore
 logo-horizontal.svg     export-ignore
 social-preview.svg      export-ignore
+
+# Bundled third-party library (Chart.js 3.9.1, MIT)
+dashboard/chart.min.js -diff linguist-vendored

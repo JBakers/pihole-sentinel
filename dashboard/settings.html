@@ -76,6 +76,9 @@
             align-items: center;
             gap: 8px;
             transition: transform 0.2s;
+            font-family: inherit;
+            font-size: 14px;
+            line-height: 1.2;
         }
 
         .back-btn:hover {
@@ -404,7 +407,26 @@
             border-color: rgba(165, 180, 252, 0.3);
         }
 
-        .event-checkbox {
+        .system-info {
+            display: grid;
+            grid-template-columns: max-content 1fr;
+            gap: 8px 20px;
+            margin-top: 12px;
+            color: #334155;
+        }
+
+        .system-info dt {
+            font-weight: 600;
+            color: #475569;
+        }
+
+        body.dark-mode .system-info,
+        body.dark-mode .system-info dt {
+            color: rgba(255, 255, 255, 0.85);
+        }
+
+        .event-checkbox,
+        .form-group label.event-checkbox {
             display: flex;
             align-items: center;
             gap: 10px;
@@ -669,15 +691,15 @@
             }
 
             .header>div:last-child {
-                flex-direction: column;
+                flex-wrap: wrap;
                 width: 100%;
                 gap: 8px;
             }
 
             .back-btn {
-                padding: 10px 16px;
+                padding: 10px 14px;
                 font-size: 14px;
-                width: 100%;
+                flex: 1 1 auto;
                 justify-content: center;
             }
 
@@ -799,7 +821,7 @@
     <div class="container">
         <div class="header">
             <div>
-                <h1>⚙️ Notification Settings</h1>
+                <h1>⚙️ Settings</h1>
                 <p style="margin-top: 5px; opacity: 0.7; font-size: 14px;">Pi-hole Sentinel <span
                         id="version-display">loading...</span></p>
             </div>
@@ -808,6 +830,22 @@
                 <a href="/" class="back-btn">← Back to Dashboard</a>
                 <button type="button" class="back-btn" onclick="logout()">Log out</button>
             </div>
+        </div>
+
+        <!-- System (read-only: these are set in the monitor .env by the installer) -->
+        <div class="settings-card" id="system-card">
+            <h2>🖥️ System</h2>
+            <p class="card-description">Set by the installer in <code>/opt/pihole-monitor/.env</code>.
+                Run the installer again to change them.</p>
+            <dl class="system-info">
+                <dt>Version</dt>
+                <dd id="system-version">-</dd>
+                <dt>DHCP mode</dt>
+                <dd id="system-dhcp-mode">-</dd>
+                <dt>DHCP failover</dt>
+                <dd id="system-dhcp-failover">-</dd>
+            </dl>
+            <p class="card-description" id="system-dhcp-push" style="display:none; margin-top: 12px;"></p>
         </div>
 
         <form id="settings-form">
@@ -1003,7 +1041,7 @@
                         <input type="checkbox" id="notify-fault" checked style="width: auto;">
                         <div>
                             <strong>Fault Events</strong>
-                            <small style="display: block; margin-top: 4px;">When critical errors occur (both nodes
+                            <small style="display: block; margin-top: 4px;">When critical errors occur (all nodes
                                 down)</small>
                         </div>
                     </label>
@@ -1258,6 +1296,33 @@ Monitoring {primary} and {secondary}</textarea>
         }
 
         // Load settings on page load
+        const DHCP_MODE_LABELS = {
+            auto: 'Automatic (follows the Pi-holes)',
+            enabled: 'DHCP failover on',
+            disabled: 'DNS only (DHCP not on the Pi-holes)',
+        };
+
+        async function loadSystemInfo() {
+            try {
+                const resp = await fetch(`${API_BASE}/api/settings/system`);
+                if (!resp.ok) return;
+                const s = await resp.json();
+                document.getElementById('system-dhcp-mode').textContent =
+                    DHCP_MODE_LABELS[s.dhcp_mode] || s.dhcp_mode || '-';
+                document.getElementById('system-dhcp-failover').textContent =
+                    s.dhcp_failover ? 'Active' : 'Off';
+                const pending = s.dhcp_push_pending || [];
+                const push = document.getElementById('system-dhcp-push');
+                if (pending.length) {
+                    push.textContent = '⚠️ The DHCP setting could not yet be applied on: ' +
+                        pending.join(', ') + '. The monitor retries every 5 minutes.';
+                    push.style.display = '';
+                }
+            } catch (_) { /* informational only */ }
+            const version = document.querySelector('meta[name="app-version"]');
+            if (version) document.getElementById('system-version').textContent = 'v' + version.content;
+        }
+
         async function loadSettings() {
             try {
                 const response = await fetch(`${API_BASE}/api/notifications/settings`, {
@@ -1496,9 +1561,14 @@ Monitoring {primary} and {secondary}</textarea>
         });
 
         // Load dark mode preference
-        if (localStorage.getItem('darkMode') === 'enabled') {
+        // Saved choice first, otherwise follow the system setting
+        if ((localStorage.getItem('darkMode') ?? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'enabled' : 'disabled')) === 'enabled') {
             document.body.classList.add('dark-mode');
-            document.getElementById('dark-mode-icon').textContent = '☀️';
+            const darkIcon = document.getElementById('dark-mode-icon');
+            if (darkIcon) darkIcon.textContent = '☀️';
+            else document.addEventListener('DOMContentLoaded', () => {
+                document.getElementById('dark-mode-icon').textContent = '☀️';
+            });
         }
 
         function toggleDarkMode() {
@@ -1655,6 +1725,7 @@ Monitoring {primary} and {secondary}</textarea>
 
 
             loadSettings();
+            loadSystemInfo();
             loadSnoozeStatus();
         }
 
