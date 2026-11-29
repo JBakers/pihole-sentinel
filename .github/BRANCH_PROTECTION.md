@@ -43,6 +43,9 @@ feature/*, fix/*, chore/*, docs/* -> develop -> main
 The `enforce-merge-direction.yml` workflow blocks reverse pull requests from
 `main` to `develop` and from `develop` back into short-lived branches.
 
+Hotfixes branch from `main`, are merged into `develop` first, and reach `main`
+through the normal `develop` -> `main` promotion.
+
 ## Release Procedure
 
 1. Complete the release readiness checklist in `PLAN.md` on `develop`.

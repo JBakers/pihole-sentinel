@@ -1,6 +1,6 @@
 # Pi-hole Sentinel Documentation
 
-**Latest version:** `0.31.0` — **Last Updated:** 2026-11-28
+**Latest version:** `0.32.0` — **Last Updated:** 2026-11-29
 
 > [!WARNING]
 > **Beta Software:** Pi-hole Sentinel is in active development. While stable enough for testing, expect potential breaking changes before v1.0.0. See [main README](../README.md) for details.
@@ -42,7 +42,6 @@
 - **[Development Guide](development/README.md)** - Setup dev environment
 - **[Testing Guide](development/testing.md)** - Unified testing guide (manual + automated + coverage plan)
 - **[Release Test Report](development/release-test-report-template.md)** - Release sign-off template
-- **[Container Architecture PoC](development/container-architecture-poc.md)** - Archived v2 design work
 - **[Contributing](../README.md#contributing)** - How to contribute
 
 ---
@@ -61,8 +60,7 @@ docs/
 ├── development/
 │   ├── README.md
 │   ├── testing.md
-│   ├── release-test-report-template.md
-│   └── container-architecture-poc.md
+│   └── release-test-report-template.md
 ├── usage/
 │   └── cli-tool.md
 └── api/

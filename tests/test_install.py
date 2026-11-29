@@ -379,14 +379,13 @@ class TestUninstall:
                 side_effect=lambda h, u, p, cmd: exec_calls.append((h, cmd)),
             ),
             patch("builtins.input", return_value="yes"),
+            patch.object(c, "remove_local_install_files"),
         ):
             c.uninstall()
 
         all_cmds = " ".join(cmd for _, cmd in exec_calls)
-        assert "systemctl stop  pihole-monitor" in all_cmds
-        assert "systemctl disable pihole-monitor" in all_cmds
-        assert "systemctl stop  keepalived" in all_cmds
-        assert "systemctl disable keepalived" in all_cmds
+        assert "systemctl disable --now pihole-monitor.service" in all_cmds
+        assert "systemctl disable --now keepalived" in all_cmds
 
     def test_uninstall_removes_files(self, monkeypatch):
         """Sentinel-managed files must be deleted."""
@@ -400,6 +399,7 @@ class TestUninstall:
                 side_effect=lambda h, u, p, cmd: exec_calls.append(cmd),
             ),
             patch("builtins.input", return_value="yes"),
+            patch.object(c, "remove_local_install_files"),
         ):
             c.uninstall()
 
@@ -408,6 +408,9 @@ class TestUninstall:
         assert "/etc/keepalived/keepalived.conf" in all_cmds
         assert "/usr/local/bin/check_pihole_service.sh" in all_cmds
         assert "/usr/local/bin/keepalived_notify.sh" in all_cmds
+        assert "/usr/local/bin/pisen" in all_cmds
+        assert "/usr/local/bin/sync-pihole-config.sh" in all_cmds
+        assert "/etc/systemd/system/pihole-sync.timer" in all_cmds
 
     def test_uninstall_cancelled_by_user(self, capsys):
         """Input other than 'yes' cancels without touching any server."""
@@ -435,6 +438,7 @@ class TestUninstall:
                 side_effect=lambda h, u, p, cmd: exec_calls.append((h, cmd)),
             ),
             patch("builtins.input", return_value="yes"),
+            patch.object(c, "remove_local_install_files"),
         ):
             c.uninstall()
 
@@ -452,6 +456,44 @@ class TestUninstall:
         ):
             # Must not raise
             c.uninstall()
+
+    def test_uninstall_one_script_per_host_with_roles(self):
+        """Every host gets exactly one script; only the monitor removes the monitor."""
+        c = _make_config()
+        exec_calls = []
+
+        with (
+            patch.object(
+                c,
+                "remote_exec",
+                side_effect=lambda h, u, p, cmd: exec_calls.append((h, cmd)),
+            ),
+            patch("builtins.input", return_value="yes"),
+            patch.object(c, "remove_local_install_files") as local_cleanup,
+        ):
+            c.uninstall()
+
+        hosts = [h for h, _ in exec_calls]
+        assert len(hosts) == len(set(hosts))
+        assert hosts[0] == c.config["monitor_ip"]  # monitor goes first
+        by_host = dict(exec_calls)
+        assert "/opt/pihole-monitor" in by_host[c.config["monitor_ip"]]
+        assert "keepalived" not in by_host[c.config["monitor_ip"]]
+        assert "keepalived" in by_host[c.config["primary_ip"]]
+        local_cleanup.assert_called_once()
+
+    def test_uninstall_keeps_local_keys_when_a_host_fails(self):
+        """The installer keys stay when a host is not clean, so a retry works."""
+        c = _make_config()
+
+        with (
+            patch.object(c, "remote_exec", side_effect=Exception("LEFTOVER")),
+            patch("builtins.input", return_value="yes"),
+            patch.object(c, "remove_local_install_files") as local_cleanup,
+        ):
+            c.uninstall()
+
+        local_cleanup.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

@@ -1,8 +1,8 @@
 # CLAUDE.md - AI Assistant Guide for Pi-hole Sentinel
 
-**Last Updated:** 2026-11-28
+**Last Updated:** 2026-11-29
 
-**Version:** 0.31.0
+**Version:** 0.32.0
 
 **Project:** Pi-hole Sentinel - High Availability for Pi-hole
 **Audit Status:** ✅ Production Ready (Score: 89/100 - Excellent)
@@ -364,8 +364,8 @@ Pi-hole Sentinel is a High Availability (HA) solution for Pi-hole DNS servers th
 
 A Docker sidecar proof of concept was archived for possible v2 work. Its code is
 no longer in the tree; it is preserved in the tag
-`archive/container-architecture-poc-2026-08-31`. See
-[docs/development/container-architecture-poc.md](docs/development/container-architecture-poc.md).
+`archive/container-architecture-poc-2026-08-31`. See the "Future v2" section of
+[PLAN.md](PLAN.md) for the open design work and how to resume it.
 
 ---
 
@@ -558,6 +558,8 @@ pihole-sentinel/
 - `deploy_monitor_remote()` - Deploy monitor via SSH
 - `deploy_keepalived_remote()` - Deploy keepalived via SSH
 - `cleanup_sensitive_files()` - Securely delete generated configs
+- `INSTALL_MANIFEST` / `build_uninstall_script()` - Everything Sentinel installs, and the
+  one uninstall script all uninstall routes run (add every new installed path here)
 
 **Important Notes:**
 
@@ -712,7 +714,7 @@ sqlite3 /opt/pihole-monitor/monitor.db \
 | [docs/development/testing.md](docs/development/testing.md)                 | Testing procedures + coverage plan         |
 | [docs/api/README.md](docs/api/README.md)                                   | API documentation                          |
 | [docs/maintenance/sync.md](docs/maintenance/sync.md)                       | Config sync                                |
-| [.github/MERGE_FLOW.md](.github/MERGE_FLOW.md)                             | Git merge workflow diagram                 |
+| [.github/BRANCH_PROTECTION.md](.github/BRANCH_PROTECTION.md)               | Branch model and merge flow                |
 
 ---
 
